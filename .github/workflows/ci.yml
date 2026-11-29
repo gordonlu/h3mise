@@ -67,6 +67,13 @@ jobs:
       - name: Run tests
         run: pnpm test
 
+      - name: Agent API and MCP regression
+        run: pnpm test:agent
+
+      - name: Async reliability gate
+        if: runner.os == 'Linux'
+        run: pnpm test:reliability:ci
+
       - name: Typecheck
         run: pnpm typecheck
 

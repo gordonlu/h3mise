@@ -98,7 +98,12 @@ export interface RenderIntent {
 /** Deterministic fingerprint of a render intent + the provider profile it was
  * validated against. The queue only submits requests whose hash matches the
  * passed preflight report's hash. */
-export function renderIntentHash(intent: RenderIntent, profileRef: { appId: string; checkedAt: string | null }): string {
+export function renderIntentHash(intent: RenderIntent, profileRef: { appId: string; checkedAt?: string | null }): string {
+  // checkedAt is evidence metadata, not render intent. A successful submit
+  // rotates it, so including it made identical active requests hash
+  // differently and defeated deduplication. Keep the parameter for call-site
+  // compatibility but never let verification timestamps affect the hash.
+  void profileRef.checkedAt;
   const canonical = {
     shotId: intent.shotId,
     promptVersionId: intent.promptVersionId,
@@ -114,7 +119,6 @@ export function renderIntentHash(intent: RenderIntent, profileRef: { appId: stri
       .sort()
       .map((k) => [k, intent.providerParams[k]]),
     profileAppId: profileRef.appId,
-    profileCheckedAt: profileRef.checkedAt,
   };
   return createHash('sha256').update(JSON.stringify(canonical)).digest('hex').slice(0, 16);
 }

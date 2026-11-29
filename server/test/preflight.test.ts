@@ -47,6 +47,9 @@ test('renderIntentHash is deterministic and input-sensitive', () => {
   assert.notEqual(h1, renderIntentHash({ ...base, megapixels: 1 }, ref));
   // provider profile ref must participate
   assert.notEqual(h1, renderIntentHash(base, { appId: 'app2', checkedAt: ref.checkedAt }));
+  // verification evidence rotates after every accepted submit and must not
+  // change the fingerprint of an otherwise identical active intent.
+  assert.equal(h1, renderIntentHash(base, { appId: 'app', checkedAt: '2026-02-02T00:00:00.000Z' }));
 });
 
 test('gate accepts only the workflow-safe megapixel presets', async () => {

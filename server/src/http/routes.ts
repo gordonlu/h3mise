@@ -7,7 +7,7 @@ import { createReadStream, statSync } from 'node:fs';
 import { stream, streamSSE } from 'hono/streaming';
 import { Readable } from 'node:stream';
 import { H3_MODES, cctvWallClock, emptyDirectorPlan } from '@h3mise/shared';
-import type { AppEvent, H3Mode, CanvasConnectRequest } from '@h3mise/shared';
+import type { AppEvent, H3Mode, CanvasConnectRequest, RenderJob } from '@h3mise/shared';
 import type { ProjectStore } from '../project-store.js';
 import type { EventBus } from '../events.js';
 import type { Ffmpeg } from '../ffmpeg.js';
@@ -31,6 +31,7 @@ import * as promptMod from '../modules/prompt.js';
 import { lintPrompt } from '../modules/prompt-lint.js';
 import * as preflightMod from '../modules/preflight.js';
 import * as renderBatchMod from '../modules/render-batch.js';
+import { waitForRenderJob } from '../modules/render-wait.js';
 import * as takesMod from '../modules/takes.js';
 import * as continuityMod from '../modules/continuity.js';
 import * as timelineMod from '../modules/timeline.js';
@@ -71,7 +72,10 @@ export function buildRoutes(services: AppServices): App {
   const requestProjects = new WeakMap<Context, import('../project-store.js').ProjectContext | null>();
   app.use('*', async (c, next) => {
     c.set('services', services);
-    const leased = c.req.path === '/api/events' ? null : services.store.current;
+    const leaseFree = c.req.path === '/api/events'
+      || /^\/api\/render\/[^/]+\/wait$/.test(c.req.path)
+      || /^\/api\/auto-produce\/[^/]+\/wait$/.test(c.req.path);
+    const leased = leaseFree ? null : services.store.current;
     requestProjects.set(c, leased);
     leased?.retain();
     try {
@@ -272,16 +276,34 @@ export function buildRoutes(services: AppServices): App {
   app.post('/api/auto-produce/start', async (c) => {
     const body = await c.req.json();
     try {
-      return c.json(services.auto.start(p(c), {
+      const ctx = p(c);
+      const run = services.auto.start(ctx, {
         providerId: body.providerId ?? 'mock',
-        aspectRatio: String(body.aspectRatio ?? p(c).config.default_aspect_ratio),
+        aspectRatio: String(body.aspectRatio ?? ctx.config.default_aspect_ratio),
         megapixels: Number(body.megapixels ?? 0.6),
         skipCompleted: body.skipCompleted !== false,
         confirmRealProvider: body.confirmRealProvider === true,
-      }), 201);
+      });
+      // Additive ownership metadata lets MCP/API callers wait without guessing
+      // the current project later; existing top-level run fields are unchanged.
+      return c.json({ ...run, projectId: ctx.meta.id }, 201);
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 409);
     }
+  });
+  app.get('/api/auto-produce/:runId/wait', async (c) => {
+    const projectId = c.req.query('projectId');
+    if (!projectId) return c.json({ error: 'projectId is required for an auto-produce wait' }, 400);
+    const timeoutSeconds = Number(c.req.query('timeoutSeconds') ?? 25);
+    if (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 30) {
+      return c.json({ error: 'timeoutSeconds must be an integer from 1 to 30' }, 400);
+    }
+    const result = await services.auto.waitForRun({
+      projectId, runId: c.req.param('runId'), timeoutMs: timeoutSeconds * 1000, signal: c.req.raw.signal,
+    });
+    if (result.aborted) return new Response(null, { status: 408 });
+    if (!result.run) return c.json({ error: 'auto-produce run not found in the specified project' }, 404);
+    return c.json({ projectId, run: result.run, terminal: result.terminal, timedOut: result.timedOut, timeoutSeconds });
   });
   app.post('/api/auto-produce/:id/cancel', async (c) => c.json(await services.auto.cancel(p(c).meta.id, c.req.param('id'))));
 
@@ -948,6 +970,18 @@ export function buildRoutes(services: AppServices): App {
     });
   });
 
+  const resolveRenderJob = async (jobId: string, projectId?: string): Promise<RenderJob | null> => {
+    const current = services.queue.get(jobId);
+    if (current && (!projectId || current.projectId === projectId)) return current;
+    const matches = (await services.queue.listAll()).filter((job) =>
+      job.id === jobId && (!projectId || job.projectId === projectId));
+    if (matches.length > 1) {
+      const candidates = matches.map((job) => `${job.projectId} (${job.projectTitle ?? 'untitled'})`).join(', ');
+      throw new HttpError(409, `render job ID is ambiguous; provide projectId. Candidates: ${candidates}`);
+    }
+    return matches[0] ?? null;
+  };
+
   app.get('/api/render', async (c) => {
     const shotId = c.req.query('shotId');
     if (!shotId && c.req.query('scope') === 'all') return c.json(await services.queue.listAll());
@@ -973,18 +1007,43 @@ export function buildRoutes(services: AppServices): App {
     services.bus.emit({ type: 'project.updated' });
     return c.json(result);
   });
-  app.get('/api/render/:id', (c) => {
-    const job = services.queue.get(c.req.param('id'));
+  app.get('/api/render/:id/wait', async (c) => {
+    const timeoutSeconds = Number(c.req.query('timeoutSeconds') ?? 25);
+    if (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 30) {
+      return c.json({ error: 'timeoutSeconds must be an integer from 1 to 30' }, 400);
+    }
+    const result = await waitForRenderJob({
+      bus: services.bus,
+      jobId: c.req.param('id'),
+      projectId: c.req.query('projectId'),
+      timeoutMs: timeoutSeconds * 1000,
+      resolve: resolveRenderJob,
+      signal: c.req.raw.signal,
+    });
+    if (result.aborted) return new Response(null, { status: 408 });
+    if (!result.job) return c.json({ error: 'job not found' }, 404);
+    return c.json({
+      job: result.job,
+      terminal: result.terminal,
+      timedOut: result.timedOut,
+      timeoutSeconds,
+    });
+  });
+  app.get('/api/render/:id', async (c) => {
+    const job = await resolveRenderJob(c.req.param('id'), c.req.query('projectId'));
     return job ? c.json(job) : c.json({ error: 'job not found' }, 404);
   });
   app.post('/api/render/:id/cancel', async (c) => {
-    // cancel is best-effort and never throws (see RenderQueue.cancel).
-    await services.queue.cancel(c.req.param('id'), c.req.query('projectId'));
+    // Resolve first so a duplicate bare ID cannot cancel an arbitrary project.
+    // Missing jobs retain the historical best-effort no-op behavior.
+    const job = await resolveRenderJob(c.req.param('id'), c.req.query('projectId'));
+    if (job) await services.queue.cancel(job.id, job.projectId);
     return c.json({ ok: true });
   });
   app.post('/api/render/:id/retry', async (c) => {
     try {
-      await services.queue.retry(c.req.param('id'), c.req.query('projectId'));
+      const job = await resolveRenderJob(c.req.param('id'), c.req.query('projectId'));
+      await services.queue.retry(c.req.param('id'), job?.projectId ?? c.req.query('projectId'));
     } catch (e) {
       return c.json({ error: e instanceof Error ? e.message : String(e) }, 409);
     }

@@ -88,6 +88,22 @@ function withTake(p: ProjectContext, job: RenderJob): RenderJob {
 const ACTIVE_STATUSES: RenderJobStatus[] = ['LOCAL_QUEUED', 'UPLOADING', 'SUBMITTING', 'QUEUED', 'RUNNING', 'DOWNLOADING'];
 const TERMINAL_STATUSES: RenderJobStatus[] = ['SUCCEEDED', 'LOCAL_READY', 'FAILED', 'CANCELLED', 'EXPIRED'];
 
+/** Stable JSON for comparing persisted request snapshots. Older jobs may
+ * carry a legacy intent hash that included the verification timestamp, so a
+ * hash-only duplicate check would miss an active job written before upgrade. */
+function stableRequestJson(value: unknown): string {
+  const normalize = (input: unknown): unknown => {
+    if (Array.isArray(input)) return input.map(normalize);
+    if (input && typeof input === 'object') {
+      return Object.fromEntries(
+        Object.keys(input as Record<string, unknown>).sort().map((key) => [key, normalize((input as Record<string, unknown>)[key])]),
+      );
+    }
+    return input;
+  };
+  return JSON.stringify(normalize(value));
+}
+
 const runKey = (projectId: string, jobId: string) => `${projectId}/${jobId}`;
 
 export class RenderQueue {
@@ -98,6 +114,8 @@ export class RenderQueue {
   private handles = new Map<string, RenderJobHandle>();
   /** Jobs currently occupying a provider slot. */
   private active = new Map<string, string>();
+  /** Provider submit Promises whose outcome is not yet safe to retry. */
+  private readonly submitting = new Set<string>();
   private readonly deferredClose = new Set<string>();
   private readonly stoppedProjects = new Set<string>();
   private readonly waiters = new Map<string, Set<() => void>>();
@@ -431,6 +449,28 @@ export class RenderQueue {
     return this.submitInContext(p, input);
   }
 
+  private findActiveIntent(
+    p: ProjectContext,
+    shotId: string,
+    intentHash: string | null,
+    request: RenderRequest | null,
+  ): JobRow | null {
+    const rows = p.db.all<JobRow>(
+      `SELECT * FROM render_jobs WHERE shot_id = ? AND status IN (${ACTIVE_STATUSES.map(() => '?').join(',')}) ORDER BY created_at DESC`,
+      [shotId, ...ACTIVE_STATUSES],
+    );
+    const fingerprint = request ? stableRequestJson(request) : null;
+    return rows.find((row) => {
+      if (intentHash && row.render_intent_hash === intentHash) return true;
+      if (!fingerprint || !row.request_snapshot_json) return false;
+      try {
+        return stableRequestJson(JSON.parse(row.request_snapshot_json)) === fingerprint;
+      } catch {
+        return false;
+      }
+    }) ?? null;
+  }
+
   private submitInContext(
     p: ProjectContext,
     input: { projectId: string; shotId: string; promptVersionId: string; provider: string; request: RenderRequest; intentHash: string },
@@ -441,10 +481,7 @@ export class RenderQueue {
     // One running job plus at most one queued revision per Shot. The revision
     // is persisted immediately and is only started after the running job
     // reaches a terminal state, so a prompt fix never needs a local cancel.
-    const sameIntent = p.db.get<{ id: string; status: string }>(
-      `SELECT id, status FROM render_jobs WHERE shot_id = ? AND render_intent_hash = ? AND status IN (${ACTIVE_STATUSES.map(() => '?').join(',')}) ORDER BY created_at DESC LIMIT 1`,
-      [input.shotId, input.intentHash, ...ACTIVE_STATUSES],
-    );
+    const sameIntent = this.findActiveIntent(p, input.shotId, input.intentHash, input.request);
     if (sameIntent) {
       throw new Error(`an identical render job for this shot is already active (${sameIntent.id}, ${sameIntent.status})`);
     }
@@ -534,19 +571,17 @@ export class RenderQueue {
     if (job.status !== 'FAILED' && job.status !== 'CANCELLED') {
       throw new Error(`job is ${job.status} 鈥?only FAILED or CANCELLED jobs can be retried`);
     }
+    if (!job.providerTaskId && this.submitting.has(runKey(ownerProjectId, jobId))) {
+      throw new Error('previous submission is still being reconciled; wait for its providerTaskId, then retry');
+    }
     if (job.provider === 'runninghub' && /(?:^|\D)805(?:\D|$)/.test(job.error ?? '')) {
       throw new Error('RunningHub 805 不允许重试同一任务；请查看降 MP、缩短时长或同机位拆段方案，修改参数后重新确认');
     }
     const p = await this.pipelineCtx(ownerProjectId);
     if (!p) throw new Error('project unavailable for retry');
     if (!job.requestSnapshot) throw new Error('cannot retry: request snapshot missing');
-    if (job.renderIntentHash) {
-      const active = p.db.get<{ id: string }>(
-        `SELECT id FROM render_jobs WHERE shot_id = ? AND render_intent_hash = ? AND status IN (${ACTIVE_STATUSES.map(() => '?').join(',')}) ORDER BY created_at DESC LIMIT 1`,
-        [job.shotId, job.renderIntentHash, ...ACTIVE_STATUSES],
-      );
-      if (active) throw new Error(`a render job for this exact intent is already active (${active.id}) 鈥?wait for it to finish`);
-    }
+    const active = this.findActiveIntent(p, job.shotId, job.renderIntentHash, job.requestSnapshot);
+    if (active) throw new Error(`a render job for this exact intent is already active (${active.id}) �?wait for it to finish`);
     // A provider task id means RunningHub already accepted (and may already
     // have charged for) this render. A local polling/network failure must be
     // reconciled against that SAME remote task instead of submitting another
@@ -610,20 +645,23 @@ export class RenderQueue {
         const rows = p.db.all<JobRow>("SELECT * FROM render_jobs WHERE status IN ('LOCAL_QUEUED','UPLOADING','SUBMITTING','QUEUED','RUNNING','DOWNLOADING')");
         for (const r of rows) {
           const job = jobFromRow(r);
+          const recoverKey = runKey(job.projectId || meta.id, job.id);
+          // Opening a project also calls recover(). An already-running or
+          // queued worker owns this job; requeueing it would run a second
+          // provider submission/poll after the original worker finishes.
+          if (this.active.has(recoverKey) || this.pending.has(recoverKey)) continue;
           if (!job.projectId) {
             p.db.run('UPDATE render_jobs SET project_id = ? WHERE id = ?', [meta.id, job.id]);
             job.projectId = meta.id;
           }
           if (job.providerTaskId) {
             // Resume polling immediately; no resubmit (avoid double cost).
-            const recoverKey = runKey(job.projectId, job.id);
             this.handles.set(recoverKey, { providerTaskId: job.providerTaskId });
             this.pending.set(recoverKey, job.provider);
             this.keyShot.set(recoverKey, job.shotId);
           } else if (job.status === 'LOCAL_QUEUED') {
             // This state has not crossed the provider boundary and is safe to
             // submit after restart without risking a duplicate paid task.
-            const recoverKey = runKey(job.projectId, job.id);
             this.pending.set(recoverKey, job.provider);
             this.keyShot.set(recoverKey, job.shotId);
           } else {
@@ -656,10 +694,16 @@ export class RenderQueue {
     // Start every FIFO job whose Provider still has capacity. A long-running
     // poll occupies only that Provider's slot and no longer blocks unrelated
     // providers or independent projects.
-    const activeShots = new Set([...this.active.keys()].map((key) => this.keyShot.get(key)).filter((shotId): shotId is string => Boolean(shotId)));
+    const activeShots = new Set([...this.active.keys()].map((key) => {
+      const shotId = this.keyShot.get(key);
+      return shotId ? `${key.slice(0, key.indexOf('/'))}/${shotId}` : undefined;
+    }).filter((shotKey): shotKey is string => Boolean(shotKey)));
     for (const [key, provider] of [...this.pending]) {
       const shotId = this.keyShot.get(key);
-      if (shotId && activeShots.has(shotId)) continue;
+      // Shot IDs are sequential per project, not globally unique. Serialize a
+      // revision only within its owning project, never an unrelated project.
+      const shotKey = shotId ? `${key.slice(0, key.indexOf('/'))}/${shotId}` : null;
+      if (shotKey && activeShots.has(shotKey)) continue;
       const cooldownUntil = this.providerCooldownUntil.get(provider) ?? 0;
       if (cooldownUntil > Date.now()) continue;
       if (cooldownUntil) this.providerCooldownUntil.delete(provider);
@@ -667,7 +711,7 @@ export class RenderQueue {
       if (used >= this.providerLimit(provider)) continue;
       this.pending.delete(key);
       this.active.set(key, provider);
-      if (shotId) activeShots.add(shotId);
+      if (shotKey) activeShots.add(shotKey);
       void this.work(key).finally(() => {
         this.active.delete(key);
         this.keyShot.delete(key);
@@ -728,25 +772,46 @@ export class RenderQueue {
         }
         this.saveStatus(job.projectId, job.id, 'SUBMITTING');
         const prompt = getPrompt(p, job.promptVersionId);
-        const handle = await provider.submit({
-          aiAppId: job.requestSnapshot.aiAppId,
-          mode: job.requestSnapshot?.mode,
-          prompt: prompt.text,
-          durationSeconds: job.requestSnapshot.durationSeconds,
-          aspectRatio: job.requestSnapshot.aspectRatio,
-          resolution: job.requestSnapshot.resolution,
-          megapixels: job.requestSnapshot.megapixels,
-          references: job.requestSnapshot.references.map((r) => {
-            const binding = p.db.get<{ roles_json: string | null }>('SELECT roles_json FROM reference_bindings WHERE id = ?', [r.bindingId]);
-            return {
-              asset: getMedia(p, r.assetId),
-              roles: (jget<string[]>(binding?.roles_json ?? '[]', []) as import('@h3mise/shared').ReferenceRole[]) ?? [],
-              label: r.bindingId,
-              providerRef: uploads[r.assetId] ?? '',
-            };
-          }),
-          providerParams: job.requestSnapshot.providerParams,
-        });
+        const submissionKey = runKey(job.projectId, job.id);
+        this.submitting.add(submissionKey);
+        let handle: RenderJobHandle;
+        try {
+          handle = await provider.submit({
+            aiAppId: job.requestSnapshot.aiAppId,
+            mode: job.requestSnapshot?.mode,
+            prompt: prompt.text,
+            durationSeconds: job.requestSnapshot.durationSeconds,
+            aspectRatio: job.requestSnapshot.aspectRatio,
+            resolution: job.requestSnapshot.resolution,
+            megapixels: job.requestSnapshot.megapixels,
+            references: job.requestSnapshot.references.map((r) => {
+              const binding = p.db.get<{ roles_json: string | null }>('SELECT roles_json FROM reference_bindings WHERE id = ?', [r.bindingId]);
+              return {
+                asset: getMedia(p, r.assetId),
+                roles: (jget<string[]>(binding?.roles_json ?? '[]', []) as import('@h3mise/shared').ReferenceRole[]) ?? [],
+                label: r.bindingId,
+                providerRef: uploads[r.assetId] ?? '',
+              };
+            }),
+            providerParams: job.requestSnapshot.providerParams,
+          });
+        } finally {
+          this.submitting.delete(submissionKey);
+        }
+        // cancel() may have run while the Provider submission was in flight,
+        // before there was a handle to cancel. Preserve the late task ID for
+        // reconciliation and compensate now instead of leaking a remote job.
+        const afterSubmit = this.getJob(job.projectId, job.id);
+        if (!afterSubmit || TERMINAL_STATUSES.includes(afterSubmit.status)) {
+          if (afterSubmit) {
+            this.saveStatus(job.projectId, job.id, afterSubmit.status, {
+              providerTaskId: handle.providerTaskId,
+              providerResponseSnapshot: handle.raw,
+            });
+          }
+          void provider.cancel(handle).catch(() => undefined);
+          return;
+        }
         this.handles.set(runKey(job.projectId, job.id), handle);
         this.capacityRetries.delete(runKey(job.projectId, job.id));
         this.saveStatus(job.projectId, job.id, 'QUEUED', { providerTaskId: handle.providerTaskId, providerResponseSnapshot: handle.raw });

@@ -59,9 +59,47 @@ const tools = [
   },
   {
     name: 'inspect_render_jobs',
-    description: 'Inspect persistent video render jobs (distinct from inspect_jobs background work). Returns provider task IDs, statuses, Take IDs and errors; snapshots are opt-in. Never submits or retries.',
-    inputSchema: objectSchema({ shotId: { type: 'string' }, jobId: { type: 'string' }, includeSnapshots: { type: 'boolean', description: 'Include full request/provider snapshots only for diagnosis. Default false keeps polling compact.' } }),
-    annotations: { readOnlyHint: true, openWorldHint: false },
+    description: 'Inspect persistent video render jobs (distinct from inspect_jobs background work). Returns provider task IDs, statuses, Take IDs and errors; snapshots are opt-in. Pass projectId with jobId across project switches. Never submits or retries.',
+    inputSchema: objectSchema({ shotId: { type: 'string' }, jobId: { type: 'string' }, projectId: stringProp('Owning project ID for a single job; required to disambiguate repeated per-project job IDs.'), includeSnapshots: { type: 'boolean', description: 'Include full request/provider snapshots only for diagnosis. Default false keeps polling compact.' } }),
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'wait_render_job',
+    description: 'Wait for one persistent render job without shell polling. Returns an authoritative compact snapshot on a terminal event or at the bounded timeout (default 25, maximum 30 seconds). timedOut=true is not failure; call again with the same jobId/projectId to continue. Read-only reconnects may recover a service restart. Never submits, cancels or retries a render.',
+    inputSchema: objectSchema({
+      jobId: stringProp('Exact render job ID returned by submit_render.'),
+      projectId: stringProp('Owning project ID returned by submit_render; strongly recommended because job IDs repeat across projects.'),
+      timeoutSeconds: { type: 'integer', minimum: 1, maximum: 30, description: 'Overall wait budget, default 25 seconds.' },
+    }, ['jobId']),
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'get_auto_produce_plan',
+    description: 'Preview the existing one-click production plan for the current project: canonical Shots, render count, provider options and actionable blockers. Does not create prompts, jobs or exports.',
+    inputSchema: objectSchema(),
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'start_auto_produce',
+    description: 'Start the existing one-click production pipeline for the current project. Creates fresh deterministic Prompts (does not use imported PromptVersions), runs Preflight and Mock/Provider renders, selects generated Takes, assembles the timeline, film-checks and exports. Returns projectId and the run. Paid providers require confirmRealProvider=true for this exact start; start is never automatically retried.',
+    inputSchema: objectSchema({
+      providerId: { type: 'string', enum: ['mock', 'runninghub', 'comfyui'], description: 'Default mock. Real providers use existing configured workflows and fresh confirmation.' },
+      aspectRatio: { type: 'string', description: 'Defaults to the project aspect ratio.' },
+      megapixels: { type: 'number', enum: [0.6, 0.8, 1, 1.2, 1.4, 1.6, 1.8, 2, 2.0736], description: 'Default 0.6.' },
+      skipCompleted: { type: 'boolean', description: 'Default true; preserves selected Takes.' },
+      confirmRealProvider: { type: 'boolean', description: 'Required true for every non-Mock start. Has no effect for Mock.' },
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'wait_auto_produce',
+    description: 'Wait for an existing auto-produce run without polling /runs. Returns the latest run with terminal and timedOut flags, including exportRelPath after success and currentStep/error after failure. Default/max 25/30 seconds; timedOut=true is not failure and never cancels the run. Repeat with the same runId/projectId to continue.',
+    inputSchema: objectSchema({
+      runId: stringProp('Exact auto-produce run ID returned by start_auto_produce.'),
+      projectId: stringProp('Owning project ID returned by start_auto_produce.'),
+      timeoutSeconds: { type: 'integer', minimum: 1, maximum: 30, description: 'Overall wait budget, default 25 seconds.' },
+    }, ['runId', 'projectId']),
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
     name: 'prepare_ai_action',
@@ -565,6 +603,77 @@ const tools = [
   },
 ];
 
+function compactRenderJob(job, includeSnapshots = false) {
+  if (!job || includeSnapshots) return job;
+  const { requestSnapshot, providerResponseSnapshot, ...summary } = job;
+  return summary;
+}
+
+async function waitRenderJob(args) {
+  const jobId = requireString(args, 'jobId');
+  const timeoutSeconds = args.timeoutSeconds === undefined ? 25 : Number(args.timeoutSeconds);
+  if (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 30) {
+    throw new Error('timeoutSeconds must be an integer from 1 to 30');
+  }
+  const deadline = Date.now() + timeoutSeconds * 1000;
+  const controller = new AbortController();
+  const abortTimer = setTimeout(() => controller.abort(new Error('wait_render_job transport deadline')), timeoutSeconds * 1000 + 2_000);
+  let reconnects = 0;
+  let reconnectDelayMs = 250;
+  try {
+    for (;;) {
+      const remaining = Math.max(1, Math.ceil((deadline - Date.now()) / 1000));
+      const query = new URLSearchParams({ timeoutSeconds: String(remaining) });
+      if (args.projectId) query.set('projectId', String(args.projectId));
+      try {
+        const result = await api('GET', `/api/render/${encodeURIComponent(jobId)}/wait?${query}`, undefined, { signal: controller.signal });
+        if (result?.job) result.job = compactRenderJob(result.job);
+        return { ...result, timeoutSeconds, reconnects };
+      } catch (error) {
+        const retryable = !error.status || error.status >= 500;
+        if (!retryable || Date.now() + 250 >= deadline) throw error;
+        reconnects += 1;
+        await new Promise((resolve) => setTimeout(resolve, Math.min(reconnectDelayMs, Math.max(1, deadline - Date.now()))));
+        reconnectDelayMs = Math.min(2_000, reconnectDelayMs * 2);
+      }
+    }
+  } finally {
+    clearTimeout(abortTimer);
+  }
+}
+
+async function waitAutoProduce(args) {
+  const runId = requireString(args, 'runId');
+  const projectId = requireString(args, 'projectId');
+  const timeoutSeconds = args.timeoutSeconds === undefined ? 25 : Number(args.timeoutSeconds);
+  if (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 30) {
+    throw new Error('timeoutSeconds must be an integer from 1 to 30');
+  }
+  const deadline = Date.now() + timeoutSeconds * 1000;
+  const controller = new AbortController();
+  const abortTimer = setTimeout(() => controller.abort(new Error('wait_auto_produce transport deadline')), timeoutSeconds * 1000 + 2_000);
+  let reconnects = 0;
+  let reconnectDelayMs = 250;
+  try {
+    for (;;) {
+      const remaining = Math.max(1, Math.ceil((deadline - Date.now()) / 1000));
+      const query = new URLSearchParams({ projectId, timeoutSeconds: String(remaining) });
+      try {
+        const result = await api('GET', `/api/auto-produce/${encodeURIComponent(runId)}/wait?${query}`, undefined, { signal: controller.signal });
+        return { ...result, timeoutSeconds, reconnects };
+      } catch (error) {
+        const retryable = !error.status || error.status >= 500;
+        if (!retryable || Date.now() + 250 >= deadline) throw error;
+        reconnects += 1;
+        await new Promise((resolve) => setTimeout(resolve, Math.min(reconnectDelayMs, Math.max(1, deadline - Date.now()))));
+        reconnectDelayMs = Math.min(2_000, reconnectDelayMs * 2);
+      }
+    }
+  } finally {
+    clearTimeout(abortTimer);
+  }
+}
+
 function requireString(args, key) {
   const value = args?.[key];
   if (typeof value !== 'string' || !value.trim()) throw new Error(`${key} is required`);
@@ -578,16 +687,32 @@ async function callTool(name, args = {}) {
     case 'prepare_take_review': return api('POST', `/api/takes/${encodeURIComponent(requireString(args, 'takeId'))}/review-evidence`, { force: args.force === true });
     case 'create_shot': return api('POST', '/api/shots', args);
     case 'inspect_render_jobs': {
+      if (args.projectId && !args.jobId) throw new Error('projectId requires jobId');
+      const query = args.jobId && args.projectId ? `?projectId=${encodeURIComponent(args.projectId)}` : '';
       const result = await api('GET', args.jobId
-        ? `/api/render/${encodeURIComponent(args.jobId)}`
+        ? `/api/render/${encodeURIComponent(args.jobId)}${query}`
         : `/api/render${args.shotId ? `?shotId=${encodeURIComponent(args.shotId)}` : ''}`);
-      const compact = (job) => {
-        if (!job || args.includeSnapshots === true) return job;
-        const { requestSnapshot, providerResponseSnapshot, ...summary } = job;
-        return summary;
-      };
-      return Array.isArray(result) ? result.map(compact) : compact(result);
+      return Array.isArray(result)
+        ? result.map((job) => compactRenderJob(job, args.includeSnapshots === true))
+        : compactRenderJob(result, args.includeSnapshots === true);
     }
+    case 'wait_render_job': return waitRenderJob(args);
+    case 'get_auto_produce_plan': return api('GET', '/api/auto-produce/plan');
+    case 'start_auto_produce': {
+      const providerId = args.providerId ?? 'mock';
+      if (providerId !== 'mock' && args.confirmRealProvider !== true) {
+        throw new Error('confirmRealProvider=true is required for every non-Mock auto-produce start');
+      }
+      const run = await api('POST', '/api/auto-produce/start', {
+        providerId,
+        ...(args.aspectRatio === undefined ? {} : { aspectRatio: args.aspectRatio }),
+        ...(args.megapixels === undefined ? {} : { megapixels: args.megapixels }),
+        skipCompleted: args.skipCompleted !== false,
+        confirmRealProvider: args.confirmRealProvider === true,
+      });
+      return { projectId: run.projectId, run };
+    }
+    case 'wait_auto_produce': return waitAutoProduce(args);
     case 'prepare_ai_action': {
       const imageMode = args.imageMode === 'base64' || args.imageMode === 'omitted' || args.imageMode === 'paths'
         ? args.imageMode

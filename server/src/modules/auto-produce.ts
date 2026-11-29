@@ -213,6 +213,68 @@ export class AutoProduceService {
     return this.getRun(p, runId);
   }
 
+  async waitForRun(options: {
+    projectId: string;
+    runId: string;
+    timeoutMs: number;
+    signal?: AbortSignal;
+  }): Promise<{ run: AutoProduceRun | null; terminal: boolean; timedOut: boolean; aborted: boolean }> {
+    const { projectId, runId, timeoutMs, signal } = options;
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new RangeError('timeoutMs must be positive');
+    const p = await this.getStore().openDetached(projectId).catch(() => null);
+    if (!p) return { run: null, terminal: false, timedOut: false, aborted: false };
+    if (signal?.aborted) {
+      p.close();
+      return { run: null, terminal: false, timedOut: false, aborted: true };
+    }
+    const deadline = Date.now() + timeoutMs;
+    let notifications = 0;
+    let wake: () => void = () => undefined;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let aborted = false;
+    const off = this.bus.on((event) => {
+      if (event.type !== 'auto.updated' || event.runId !== runId || !AUTO_PRODUCE_TERMINAL.includes(event.status)) return;
+      notifications += 1;
+      wake();
+    });
+    const onAbort = () => { aborted = true; wake(); };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    const finish = (run: AutoProduceRun | null, timedOut: boolean) => ({
+      run, terminal: run ? AUTO_PRODUCE_TERMINAL.includes(run.status) : false, timedOut, aborted,
+    });
+    try {
+      if (signal?.aborted) return finish(null, false);
+      for (;;) {
+        const beforeRead = notifications;
+        const run = this.getRun(p, runId);
+        if (aborted) return finish(run, false);
+        if (!run || AUTO_PRODUCE_TERMINAL.includes(run.status)) return finish(run, false);
+        if (Date.now() >= deadline) return finish(run, true);
+        if (beforeRead !== notifications) continue;
+
+        let notified: () => void = () => undefined;
+        const notification = new Promise<void>((resolve) => { notified = resolve; });
+        wake = notified;
+        const before = notifications;
+        const timeout = new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, Math.max(1, deadline - Date.now()));
+        });
+        await Promise.race([notification, timeout]);
+        if (timer) clearTimeout(timer);
+        timer = null;
+        wake = () => undefined;
+        if (aborted) return finish(run, false);
+        if (before === notifications && Date.now() >= deadline) return finish(this.getRun(p, runId), true);
+      }
+    } finally {
+      off();
+      if (timer) clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      wake();
+      p.close();
+    }
+  }
+
   async resumeAll(): Promise<void> {
     for (const meta of await this.getStore().list()) {
       const p = await this.getStore().openDetached(meta.id).catch(() => null);

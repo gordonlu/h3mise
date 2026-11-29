@@ -19,6 +19,10 @@
     "typecheck": "pnpm -r typecheck",
     "test": "node --test scripts/launch.test.mjs scripts/h3mise-cli.test.mjs && pnpm --filter @h3mise/server test",
     "test:agent": "node --test scripts/h3mise-api.test.mjs scripts/h3mise-mcp.test.mjs && node --import ./server/node_modules/tsx/dist/loader.mjs --test web/test/studio-performance.test.ts",
-    "test:smoke": "node scripts/smoke-production.mjs"
+    "test:smoke": "node scripts/smoke-production.mjs",
+    "test:production": "node scripts/reliability/production.mjs --mode all",
+    "test:reliability": "node scripts/reliability/run.mjs",
+    "test:reliability:module": "pnpm --filter @h3mise/server exec tsx --test test/render-reliability.test.ts test/render-wait.test.ts",
+    "test:reliability:ci": "node --test scripts/reliability/report.test.mjs && node scripts/reliability/run.mjs --ci --label ci"
   }
 }

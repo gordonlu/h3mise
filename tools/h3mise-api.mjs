@@ -5,10 +5,10 @@ export function createApiClient(baseUrl, fetchImpl = fetch) {
   let modelLabel = typeof process !== 'undefined' && process.env?.H3MISE_AGENT_MODEL?.trim()
     ? process.env.H3MISE_AGENT_MODEL.trim()
     : null;
-  async function ensureSession() {
+  async function ensureSession(signal) {
     if (cookie) return cookie;
     if (!bootstrap) bootstrap = (async () => {
-      const response = await fetchImpl(`${baseUrl}/api/session`);
+      const response = await fetchImpl(`${baseUrl}/api/session`, { signal });
       if (!response.ok) throw new Error(`H3Mise session bootstrap failed: HTTP ${response.status}`);
       const match = (response.headers.get('set-cookie') ?? '').match(/h3mise_session=([^;]+)/);
       if (!match) throw new Error('H3Mise did not return a session cookie');
@@ -17,9 +17,9 @@ export function createApiClient(baseUrl, fetchImpl = fetch) {
     })().finally(() => { bootstrap = null; });
     return bootstrap;
   }
-  async function api(method, path, body) {
+  async function api(method, path, body, options = {}) {
     for (let attempt = 0; attempt < 2; attempt++) {
-      const sentCookie = await ensureSession();
+      const sentCookie = await ensureSession(options.signal);
       const response = await fetchImpl(`${baseUrl}${path}`, {
         method,
         headers: {
@@ -28,6 +28,7 @@ export function createApiClient(baseUrl, fetchImpl = fetch) {
           ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
         },
         body: body === undefined ? undefined : JSON.stringify(body),
+        signal: options.signal,
       }).catch(error => { throw new Error(`Cannot reach H3Mise at ${baseUrl}: ${error.message}`); });
       const text = await response.text();
       let data;
@@ -45,7 +46,9 @@ export function createApiClient(baseUrl, fetchImpl = fetch) {
       const extra = data && typeof data === 'object' && data.currentProject
         ? ` (currentProject=${JSON.stringify(data.currentProject)})`
         : '';
-      throw new Error(`H3Mise ${method} ${path} failed: ${message}${extra}`);
+      const error = new Error(`H3Mise ${method} ${path} failed: ${message}${extra}`);
+      error.status = response.status;
+      throw error;
     }
   }
   api.setModelLabel = (label) => {

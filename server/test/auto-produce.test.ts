@@ -141,3 +141,86 @@ test('one-click allows configured node-detected provider without claiming it is 
   assert.match(plan.providers[0]?.note ?? '', /尚未真实验证/);
   assert.doesNotMatch(plan.providers[0]?.note ?? '', /^已通过真实提交验证/);
 });
+
+function seedRun(project: Awaited<ReturnType<typeof makeProject>>, id: string, status: string): void {
+  const now = new Date().toISOString();
+  project.db.run(
+    `INSERT INTO auto_produce_runs (id,status,settings_json,shots_json,current_step,started_at,updated_at)
+     VALUES (?,?,?,?,?, ?, ?)`,
+    [id, status, '{"providerId":"mock"}', '[]', 'test wait', now, now],
+  );
+}
+
+const immediate = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+test('run wait returns missing and already-terminal runs immediately', async () => {
+  const { project, auto } = await harness('auto-wait-terminal');
+  const missing = await auto.waitForRun({ projectId: project.meta.id, runId: 'missing', timeoutMs: 10 });
+  assert.equal(missing.run, null);
+  seedRun(project, 'autorun-001', 'succeeded');
+  const result = await auto.waitForRun({ projectId: project.meta.id, runId: 'autorun-001', timeoutMs: 10_000 });
+  assert.equal(result.terminal, true);
+  assert.equal(result.timedOut, false);
+  assert.equal(result.run?.status, 'succeeded');
+});
+
+test('run wait wakes only after the authoritative terminal transition', async () => {
+  const { project, auto, eventBus } = await harness('auto-wait-event');
+  seedRun(project, 'autorun-001', 'rendering');
+  const pending = auto.waitForRun({ projectId: project.meta.id, runId: 'autorun-001', timeoutMs: 5_000 });
+  await immediate();
+  project.db.run("UPDATE auto_produce_runs SET status = 'succeeded' WHERE id = 'autorun-001'");
+  eventBus.emit({ type: 'auto.updated', runId: 'autorun-001', status: 'succeeded' });
+  const result = await pending;
+  assert.equal(result.run?.status, 'succeeded');
+  assert.equal(result.terminal, true);
+  assert.equal(result.timedOut, false);
+});
+
+test('run wait never fabricates success from an event and returns the latest state on timeout', async () => {
+  const { project, auto, eventBus } = await harness('auto-wait-stale-event');
+  seedRun(project, 'autorun-001', 'exporting');
+  const pending = auto.waitForRun({ projectId: project.meta.id, runId: 'autorun-001', timeoutMs: 25 });
+  await immediate();
+  eventBus.emit({ type: 'auto.updated', runId: 'autorun-001', status: 'succeeded' });
+  const result = await pending;
+  assert.equal(result.run?.status, 'exporting');
+  assert.equal(result.terminal, false);
+  assert.equal(result.timedOut, true);
+});
+
+test('run wait abort closes its detached project and listeners', async () => {
+  const { project, auto, store } = await harness('auto-wait-abort');
+  seedRun(project, 'autorun-001', 'rendering');
+  const original = store.openDetached.bind(store);
+  let closes = 0;
+  store.openDetached = async (id: string) => {
+    const ctx = await original(id);
+    const close = ctx.close.bind(ctx);
+    ctx.close = () => { closes += 1; close(); };
+    return ctx;
+  };
+  const controller = new AbortController();
+  const pending = auto.waitForRun({ projectId: project.meta.id, runId: 'autorun-001', timeoutMs: 10_000, signal: controller.signal });
+  await immediate();
+  controller.abort();
+  const result = await pending;
+  assert.equal(result.aborted, true);
+  assert.equal(closes, 1);
+});
+
+test('run wait pins the explicit project even when run IDs repeat', async () => {
+  const { project: a, auto, store, eventBus } = await harness('auto-wait-projects');
+  seedRun(a, 'autorun-001', 'rendering');
+  const b = await makeProject(store, 'auto-wait-project-b');
+  seedRun(b, 'autorun-001', 'succeeded');
+  const pending = auto.waitForRun({ projectId: a.meta.id, runId: 'autorun-001', timeoutMs: 25 });
+  await immediate();
+  eventBus.emit({ type: 'auto.updated', runId: 'autorun-001', status: 'succeeded' });
+  const resultA = await pending;
+  assert.equal(resultA.run?.status, 'rendering');
+  assert.equal(resultA.timedOut, true);
+  const resultB = await auto.waitForRun({ projectId: b.meta.id, runId: 'autorun-001', timeoutMs: 10 });
+  assert.equal(resultB.run?.status, 'succeeded');
+  assert.equal(resultB.terminal, true);
+});

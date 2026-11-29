@@ -49,3 +49,18 @@ test('model header is only sent when explicitly set via setModelLabel', async ()
   await api('GET', '/api/health');
   assert.deepEqual(seen, [null, 'gemini-pro', null]);
 });
+
+test('HTTP errors expose status and optional abort signals reach both session and request', async () => {
+  const signals = [];
+  const controller = new AbortController();
+  const api = createApiClient('http://local', async (url, init) => {
+    if (url.endsWith('/api/session')) return new Response('{}', { headers: { 'set-cookie': 'h3mise_session=test' } });
+    signals.push(init.signal);
+    return new Response('{"error":"ambiguous render job; provide projectId"}', { status: 409 });
+  });
+  await assert.rejects(
+    api('GET', '/api/render/job-001/wait', undefined, { signal: controller.signal }),
+    (error) => error.status === 409 && /projectId/.test(error.message),
+  );
+  assert.deepEqual(signals, [controller.signal]);
+});

@@ -67,7 +67,8 @@ async function loadPreview() {
 </template>
 
 <style scoped>
-.payload-panel { border-color: var(--accent); }
+.payload-panel { border-color: var(--line-2); }
+.payload-panel:not([open]) > summary.panel-title { border-bottom: 0; }
 summary { cursor: pointer; }
 .payload-meta, .payload-refs { display: flex; flex-wrap: wrap; gap: 7px; }
 .payload-refs { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); }

@@ -104,7 +104,7 @@ function openFull(): void {
       <button v-if="fullRoute" class="hf-inspector-action" :title="t('studio.inspector.openFull')" @click="openFull">↗</button>
       <button class="hf-inspector-action" :title="t('studio.inspector.collapse')" @click="emit('collapse')">»</button>
     </header>
-    <div class="hf-inspector-body">
+    <div class="hf-inspector-body" :class="{ 'hf-inspector-flush': !many && node?.kind === 'shot' }">
       <component :is="body" :node="node" />
     </div>
   </aside>

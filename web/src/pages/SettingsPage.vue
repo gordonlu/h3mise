@@ -487,7 +487,9 @@ async function verifyStoryboardProfile() {
     verifyingStoryboard.value = false;
   }
 }
+const activeSection = ref('set-project');
 function scrollToSetting(id: string): void {
+  activeSection.value = id;
   document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 // Sections are mounted synchronously; wait for rendering before following guide links.
@@ -508,15 +510,15 @@ watch(() => route.hash, async (hash) => {
 
     <div class="settings-layout">
       <nav class="settings-nav" :aria-label="t('pages.settings.title')">
-        <button @click="scrollToSetting('set-project')">{{ t('pages.settings.currentProject') }}</button>
-        <button @click="scrollToSetting('set-runninghub')">RunningHub</button>
-        <button @click="scrollToSetting('set-storyboard')">Storyboard</button>
-        <button @click="scrollToSetting('set-comfyui')">ComfyUI</button>
-        <button @click="scrollToSetting('set-ai')">AI</button>
-        <button @click="scrollToSetting('set-env')">{{ t('pages.settings.environment') }}</button>
+        <button :class="{ active: activeSection === 'set-project' }" @click="scrollToSetting('set-project')">{{ t('pages.settings.currentProject') }}</button>
+        <button :class="{ active: activeSection === 'set-runninghub' }" @click="scrollToSetting('set-runninghub')">RunningHub</button>
+        <button :class="{ active: activeSection === 'set-storyboard' }" @click="scrollToSetting('set-storyboard')">Storyboard</button>
+        <button :class="{ active: activeSection === 'set-comfyui' }" @click="scrollToSetting('set-comfyui')">ComfyUI</button>
+        <button :class="{ active: activeSection === 'set-ai' }" @click="scrollToSetting('set-ai')">AI</button>
+        <button :class="{ active: activeSection === 'set-env' }" @click="scrollToSetting('set-env')">{{ t('pages.settings.environment') }}</button>
       </nav>
 
-      <div class="grid">
+      <div class="settings-stack">
       <div id="set-project" class="panel">
         <div class="panel-title">{{ t('pages.settings.currentProject') }}</div>
         <div class="panel-body col" v-if="project.current">
@@ -795,10 +797,13 @@ watch(() => route.hash, async (hash) => {
 .settings-layout { display: grid; grid-template-columns: 184px minmax(0, 1fr); gap: 20px; align-items: start; }
 .settings-nav { position: sticky; top: 14px; display: flex; flex-direction: column; gap: 3px; }
 .settings-nav button {
-  padding: 9px 12px; border: none; border-radius: 9px; background: none; box-shadow: none;
-  color: var(--text-2); font-size: 13px; text-align: left;
+  padding: 8px 11px; border: none; border-radius: var(--radius-sm); background: none; box-shadow: none;
+  color: var(--text-2); font-size: 13px; text-align: left; font-weight: 500;
 }
 .settings-nav button:hover { background: var(--bg-subtle); color: var(--text); }
+.settings-nav button.active { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+.settings-stack { display: flex; flex-direction: column; gap: 16px; max-width: 820px; min-width: 0; }
+.grid.two { grid-template-columns: 1fr 1fr; }
 .panel { scroll-margin-top: 14px; }
 .agent-card { display: grid; gap: 9px; padding: 13px 14px; border: 1px solid var(--accent-line); border-radius: var(--radius-sm); background: var(--accent-soft); }
 .agent-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
@@ -807,8 +812,7 @@ watch(() => route.hash, async (hash) => {
 .resource-links { display: grid; gap: 5px; padding: 11px 13px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg-subtle); }
 .resource-links .muted { font-size: 10.5px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
 .resource-links a { font-size: 12.5px; }
-h1 { font-size: 28px; line-height: 1.15; margin: 0; font-weight: 700; letter-spacing: -0.03em; margin-bottom: 22px; }
-.grid { grid-template-columns: 1fr 1fr; }
+h1 { font-size: 26px; line-height: 1.15; margin: 0; font-weight: 700; letter-spacing: -0.025em; margin-bottom: 12px; }
 .file-button, .button-link {
   display: inline-flex;
   align-items: center;

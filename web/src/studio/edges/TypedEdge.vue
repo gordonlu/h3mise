@@ -15,6 +15,7 @@ const path = computed(() =>
     targetY: props.targetY,
     sourcePosition: props.sourcePosition,
     targetPosition: props.targetPosition,
+    curvature: 0.36,
   })[0],
 );
 
@@ -23,11 +24,16 @@ const derived = computed(() => props.data?.edge?.derived === true);
 const focus = computed(() => props.data?.edge?.focusOnly === true);
 const related = computed(() => studio.selection.includes(props.source) || studio.selection.includes(props.target));
 const dim = computed(() => studio.selection.length > 0 && !related.value);
+const showFlow = computed(() => related.value || (!dim.value && kind.value === 'frame_chain'));
 </script>
 
 <template>
-  <BaseEdge
-    :path="path"
-    :class="['hf-edge-typed', `e-k-${kind}`, { 'e-derived': derived, 'e-focus': focus, 'e-related': related, 'e-dim': dim }]"
-  />
+  <g :class="['hf-edge-group', `e-k-${kind}`, { 'e-derived': derived, 'e-focus': focus, 'e-related': related, 'e-dim': dim }]">
+    <path class="hf-edge-casing" :d="path" fill="none" />
+    <BaseEdge
+      :path="path"
+      :class="['hf-edge-typed', `e-k-${kind}`, { 'e-derived': derived, 'e-focus': focus, 'e-related': related, 'e-dim': dim }]"
+    />
+    <path v-if="showFlow" class="hf-edge-flow" :d="path" fill="none" />
+  </g>
 </template>

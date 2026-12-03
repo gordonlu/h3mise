@@ -226,8 +226,8 @@ onMounted(() => { void refresh(); });
     <div class="panel-title">Audio Line（MV 对齐）</div>
     <div class="panel-body col">
       <p class="muted">项目级 master / vocal 线与逐句切片。切片文本会作为镜头提示词的权威歌词；本地按静音切句，不调用 AI。</p>
-      <div class="row wrap">
-        <select v-model="selectedAssetId">
+      <div class="row wrap audio-create-row">
+        <select v-model="selectedAssetId" class="audio-asset-select">
           <option value="">选择已导入的音频素材</option>
           <option v-for="asset in availableAssets" :key="asset.id" :value="asset.id">{{ asset.label || asset.fileName }}</option>
         </select>
@@ -235,7 +235,7 @@ onMounted(() => { void refresh(); });
           <option value="master">Master</option>
           <option value="vocal">Vocal</option>
         </select>
-        <button class="sm primary" :disabled="!canCreate" @click="createLine">添加 Audio Line</button>
+        <button class="sm primary audio-add-btn" :disabled="!canCreate" @click="createLine">添加 Audio Line</button>
       </div>
       <div v-if="!availableAssets.length" class="muted">还没有音频素材，请先到 Assets 导入 master 或 vocal。</div>
       <div v-if="notice" class="notice">{{ notice }}</div>
@@ -278,6 +278,9 @@ onMounted(() => { void refresh(); });
 
 <style scoped>
 .audio-line-panel { display: grid; gap: 6px; }
+.audio-create-row { align-items: center; }
+.audio-asset-select { flex: 1 1 180px; min-width: 0; }
+.audio-add-btn { flex: none; white-space: nowrap; }
 .audio-line { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg-subtle); }
 .audio-line-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .audio-line-head strong { margin-right: 8px; }

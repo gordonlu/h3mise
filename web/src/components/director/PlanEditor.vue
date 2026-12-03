@@ -380,12 +380,12 @@ function requestAiSuggestion() {
 </template>
 
 <style scoped>
-.plan-editor { position: relative; isolation: isolate; }
+.plan-editor { position: relative; isolation: isolate; min-width: 0; }
 .two { grid-template-columns: minmax(0, 1fr); }
-.editor-bar { position: sticky; top: 0; z-index: 20; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 12px; background: var(--bg-2); padding: 8px 0 10px; box-shadow: 0 -16px 0 16px var(--bg-2), 0 1px 0 var(--line); }
-.editor-bar > :first-child { min-width: 0; }
+.editor-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 0 0 10px; border-bottom: 1px solid var(--line); }
+.editor-bar > :first-child { min-width: 0; flex: 1 1 200px; }
 .save-state { margin-top: 4px; flex-wrap: wrap; }
-.editor-actions { flex: none; flex-wrap: nowrap; }
+.editor-actions { flex: none; flex-wrap: wrap; }
 .editor-actions button { flex: none; min-height: 29px; white-space: nowrap; }
 .required-progress { padding: 2px 8px; border-radius: 999px; background: var(--warn-soft); color: var(--warn); font-size: 11px; font-weight: 700; }
 .required-progress.complete { background: var(--ok-soft); color: var(--ok); }

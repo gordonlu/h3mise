@@ -87,6 +87,11 @@ const currentActualContinuity = computed(() => [...(sDetail.value?.continuity ??
 
 /** Single-page workflow sections (replaces the old inspector tabs). */
 type FlowSection = 'design' | 'composer' | 'references' | 'prompt' | 'preflight' | 'takes' | 'external';
+type CompactTab = 'overview' | FlowSection;
+
+const compactTab = ref<CompactTab>('overview');
+const activeFlowSection = ref<FlowSection>('design');
+const moreControlsOpen = ref(false);
 
 /** The composer is an optional local rehearsal. It stays collapsed and
  * unmounted until asked for, so p5 never loads on a normal shot visit. */
@@ -103,8 +108,18 @@ function toggleComposer(): void {
   else openComposer();
 }
 
+function selectCompactTab(tab: CompactTab): void {
+  compactTab.value = tab;
+  if (tab === 'composer') openComposer();
+}
+
 function scrollToSection(section: FlowSection): void {
+  activeFlowSection.value = section;
   if (section === 'composer') openComposer();
+  if (props.compact) {
+    compactTab.value = section;
+    return;
+  }
   void nextTick(() => {
     const el = document.getElementById(`sec-${section}`) ?? document.getElementById(section);
     el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -227,7 +242,7 @@ function openGuideAction(action: NextAction) {
     return;
   }
   if (action.kind === 'select_take') {
-    takesSection.value?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    scrollToSection('takes');
     return;
   }
   if (action.kind === 'design_shot') scrollToSection('design');
@@ -300,10 +315,16 @@ function thumbOf(assetId: string): string | null {
   return null;
 }
 
-/** First-frame binding preview for the empty stage. */
+/** Stage preview when no Take is selected: newest candidate poster, else first-frame / bound reference image. */
 const firstFrameThumb = computed(() => {
-  const b = sDetail.value?.bindings.find((x) => x.roles.includes('first_frame'));
-  return b ? thumbOf(b.assetId) : null;
+  const candidate = [...(sDetail.value?.takes ?? [])]
+    .reverse()
+    .find((t) => t.status !== 'rejected' && t.posterPath);
+  if (candidate?.posterPath) return fileUrl(candidate.posterPath);
+  const firstFrame = sDetail.value?.bindings.find((x) => x.roles.includes('first_frame'));
+  if (firstFrame) return thumbOf(firstFrame.assetId);
+  const firstImg = sDetail.value?.bindings.find((x) => x.type === 'image');
+  return firstImg ? thumbOf(firstImg.assetId) : null;
 });
 
 async function loadMedia() {
@@ -680,13 +701,86 @@ const flowNav = computed(() => {
   const missing = (sDetail.value?.requirements ?? []).filter((r) => r.level === 'required').length;
   return [
     { id: 'design' as FlowSection, label: tr('shot.plan.shotDesign'), state: sPlan.value ? (planDirty.value ? 'dirty' : 'done') : 'todo' },
-    { id: 'composer' as FlowSection, label: tr('shot.composer.title'), state: 'todo' },
     { id: 'references' as FlowSection, label: tr('shot.tab.references'), state: missing ? 'dirty' : 'done' },
     { id: 'prompt' as FlowSection, label: tr('shot.tab.prompt'), state: latestPrompt() ? 'done' : 'todo' },
     { id: 'preflight' as FlowSection, label: tr('shot.tab.preflight'), state: (sDetail.value?.preflights.length ?? 0) > 0 ? 'done' : 'todo' },
-    { id: 'takes' as FlowSection, label: 'Takes', state: (sDetail.value?.takes.length ?? 0) > 0 ? 'done' : 'todo' },
+    { id: 'takes' as FlowSection, label: 'Takes', count: sDetail.value?.takes.length ?? 0, state: (sDetail.value?.takes.length ?? 0) > 0 ? 'done' : 'todo' },
+    { id: 'composer' as FlowSection, label: tr('shot.composer.title'), state: 'todo' },
     { id: 'external' as FlowSection, label: tr('shot.tab.external'), state: 'todo' },
   ];
+});
+
+const compactTabs = computed<Array<{ id: CompactTab; label: string; state?: string; count?: number }>>(() => [
+  { id: 'overview', label: tr('common.overview') },
+  ...flowNav.value,
+]);
+
+const secondarySummary = computed(() => {
+  const items: string[] = [];
+  const shot = sShot.value;
+  if (!shot) return items;
+  const charName = sDetail.value?.entities.find((e) => e.id === shot.primaryCharacterId)?.name;
+  const sceneName = sDetail.value?.entities.find((e) => e.id === shot.sceneId)?.name;
+  const beatTitle = sDetail.value?.beats.find((b) => b.id === shot.storyBeatId)?.title;
+  if (charName) items.push(charName);
+  if (sceneName) items.push(sceneName);
+  if (beatTitle) items.push(beatTitle);
+  if (shot.renderDependencyMode && shot.renderDependencyMode !== 'auto') {
+    items.push(tr(`shot.dependency.${shot.renderDependencyMode === 'previous_take' ? 'previousTake' : shot.renderDependencyMode === 'manual_frame' ? 'manualFrame' : shot.renderDependencyMode}`));
+  }
+  return items;
+});
+
+interface ContinuitySummaryView {
+  env: Array<{ label: string; value: string }>;
+  characters: Array<{ name: string; details: string[] }>;
+  vehicles: Array<{ name: string; value: string }>;
+  notes: string;
+  hasContent: boolean;
+}
+
+const continuitySummary = computed<ContinuitySummaryView | null>(() => {
+  const state = sDetail.value?.continuityLatest?.visualActual?.state;
+  if (!state) return null;
+  const entityMap = new Map((sDetail.value?.entities ?? []).map((e) => [e.id, e.name]));
+  const stateMap = new Map((sDetail.value?.characterStates ?? []).map((st) => [st.id, st.name]));
+  const env: Array<{ label: string; value: string }> = [];
+  if (state.location?.trim()) env.push({ label: tr('shot.takes.location'), value: state.location.trim() });
+  if (state.timeOfDay?.trim()) env.push({ label: tr('shot.takes.time'), value: state.timeOfDay.trim() });
+  if (state.weather?.trim()) env.push({ label: tr('shot.takes.weather'), value: state.weather.trim() });
+  if (state.wind?.trim()) env.push({ label: tr('shot.takes.wind'), value: state.wind.trim() });
+  if (state.screenDirection?.trim()) env.push({ label: tr('shot.takes.screenDirection'), value: state.screenDirection.trim() });
+  if (state.facing?.trim()) env.push({ label: tr('shot.takes.facing'), value: state.facing.trim() });
+
+  const charIds = new Set<string>([
+    ...Object.keys(state.characterStates ?? {}),
+    ...Object.keys(state.costume ?? {}),
+    ...Object.keys(state.hair ?? {}),
+    ...Object.keys(state.injury ?? {}),
+    ...Object.keys(state.heldItems ?? {}),
+  ]);
+  const characters: Array<{ name: string; details: string[] }> = [];
+  for (const id of charIds) {
+    const details: string[] = [];
+    const stId = state.characterStates?.[id];
+    if (stId) details.push(stateMap.get(stId) ?? stId);
+    if (state.costume?.[id]?.trim()) details.push(`${tr('pages.assets.states.costume')}: ${state.costume[id].trim()}`);
+    if (state.hair?.[id]?.trim()) details.push(`${tr('pages.assets.states.hair')}: ${state.hair[id].trim()}`);
+    if (state.injury?.[id]?.trim()) details.push(`${tr('shot.takes.injury')}: ${state.injury[id].trim()}`);
+    const held = (state.heldItems?.[id] ?? []).filter(Boolean);
+    if (held.length) details.push(`${tr('shot.takes.heldItems')}: ${held.join('、')}`);
+    if (details.length) {
+      characters.push({ name: entityMap.get(id) ?? id, details });
+    }
+  }
+
+  const vehicles: Array<{ name: string; value: string }> = [];
+  for (const [id, val] of Object.entries(state.vehicleState ?? {})) {
+    if (val?.trim()) vehicles.push({ name: entityMap.get(id) ?? id, value: val.trim() });
+  }
+  const notes = state.notes?.trim() ?? '';
+  const hasContent = env.length > 0 || characters.length > 0 || vehicles.length > 0 || Boolean(notes);
+  return { env, characters, vehicles, notes, hasContent };
 });
 
 function modeLabel(mode: string): string {
@@ -730,62 +824,51 @@ function localizeRequirement(value: string): string {
       <span class="mono muted">{{ sShot.id }}</span>
     </div>
     <header class="desk-header">
-      <div class="row wrap">
-        <h1>{{ sShot.title || sShot.id }}</h1>
-        <span :class="['st', `st-${userStatus}`]" :title="tr('shot.internalStatusTitle', { label: internalStatusLabel(sShot.status), status: sShot.status })">
-          <i />{{ userStatusLabel(userStatus) }}
-        </span>
-        <span class="badge accent no-dot">{{ modeLabel(sShot.h3Mode ?? 't2va') }}</span>
-        <span class="badge no-dot">{{ sShot.durationSeconds }}s</span>
-        <span class="badge no-dot">{{ sShot.aspectRatio }}</span>
-        <span class="badge no-dot">{{ functionLabel(sShot.shotFunction) }}</span>
-        <span v-if="sShot.sequenceId" class="badge info no-dot">{{ sDetail?.sequences.find((x) => x.id === sShot?.sequenceId)?.title }}</span>
-        <span v-if="renderReadiness" :class="['badge', renderReadiness.ready ? 'ok' : 'warn']" :title="renderReadiness.reason">
-          {{ renderReadiness.ready ? tr('shot.readyForQueue') : localizeRequirement(renderReadiness.reason) }}
-        </span>
+      <div class="desk-title-row">
+        <div class="row wrap grow">
+          <h1>{{ sShot.title || sShot.id }}</h1>
+          <span :class="['st', `st-${userStatus}`]" :title="tr('shot.internalStatusTitle', { label: internalStatusLabel(sShot.status), status: sShot.status })">
+            <i />{{ userStatusLabel(userStatus) }}
+          </span>
+          <span v-if="renderReadiness" :class="['badge', renderReadiness.ready ? 'ok' : 'warn']" :title="renderReadiness.reason">
+            {{ renderReadiness.ready ? tr('shot.readyForQueue') : localizeRequirement(renderReadiness.reason) }}
+          </span>
+          <span v-if="sShot.sequenceId" class="badge info no-dot">{{ sDetail?.sequences.find((x) => x.id === sShot?.sequenceId)?.title }}</span>
+        </div>
+        <button
+          type="button"
+          class="sm ghost more-toggle"
+          :class="{ open: moreControlsOpen }"
+          @click="moreControlsOpen = !moreControlsOpen"
+        >
+          {{ tr('common.moreSettings') }}
+          <span v-if="secondarySummary.length" class="more-count num">{{ secondarySummary.length }}</span>
+          <span class="more-chev">{{ moreControlsOpen ? '▴' : '▾' }}</span>
+        </button>
       </div>
-      <div class="row controls">
-        <button class="sm danger ghost" :title="tr('shot.deleteTitle')" @click="deleteThisShot">{{ tr('shot.deleteShot') }}</button>
-        <label class="ctl mode-ctl">
+
+      <!-- Compact 4-item primary parameter bar -->
+      <div v-if="!props.compact || compactTab === 'overview'" class="primary-params" :class="{ 'has-mp': activeProvider?.id === 'runninghub' }">
+        <label class="param-cell param-mode">
           <span class="ctl-label">{{ tr('shot.h3Mode') }}</span>
           <select v-model="sShot.h3Mode" @change="s.updateShot({ h3Mode: sShot?.h3Mode ?? 't2va' })">
             <option v-for="m in availableModes" :key="m" :value="m">{{ modeLabel(m) }}</option>
           </select>
         </label>
-        <label class="ctl">
-          <span class="ctl-label">{{ tr('shot.renderDependency') }}</span>
-          <select :value="sShot.renderDependencyMode" @change="updateRenderDependency(($event.target as HTMLSelectElement).value as ShotRenderDependencyMode)">
-            <option value="auto">{{ tr('shot.dependency.auto') }}</option>
-            <option value="independent">{{ tr('shot.dependency.independent') }}</option>
-            <option value="planned">{{ tr('shot.dependency.planned') }}</option>
-            <option value="previous_take">{{ tr('shot.dependency.previousTake') }}</option>
-            <option value="manual_frame">{{ tr('shot.dependency.manualFrame') }}</option>
-          </select>
-        </label>
-        <label class="ctl" :title="tr('shot.screenDirection.intentionalHint')">
-          <span class="ctl-label">{{ tr('shot.screenDirection.label') }}</span>
-          <select :value="sShot.screenDirection ?? 'neutral'" @change="s.updateShot({ screenDirection: ($event.target as HTMLSelectElement).value as 'left_to_right' | 'right_to_left' | 'neutral' })">
-            <option value="left_to_right">{{ tr('shot.screenDirection.left_to_right') }}</option>
-            <option value="right_to_left">{{ tr('shot.screenDirection.right_to_left') }}</option>
-            <option value="neutral">{{ tr('shot.screenDirection.neutral') }}</option>
-          </select>
-        </label>
-        <label class="ctl check-ctl" :title="tr('shot.screenDirection.intentionalHint')">
-          <input type="checkbox" :checked="sShot.intentionalReversal" @change="s.updateShot({ intentionalReversal: ($event.target as HTMLInputElement).checked })" />
-          <span class="ctl-label">{{ tr('shot.screenDirection.intentional') }}</span>
-        </label>
-        <button v-if="renderReadiness?.canResolveFrame && !renderReadiness.ready" class="sm" @click="resolveRenderDependency">{{ tr('shot.bindPreviousLastFrame') }}</button>
-        <label class="ctl">
+        <label class="param-cell">
           <span class="ctl-label">{{ tr('shot.duration') }}</span>
-          <input v-model.number="sShot.durationSeconds" type="number" min="1" max="15" class="dur" :title="tr('shot.durationTitle')" placeholder="12" @change="s.updateShot({ durationSeconds: sShot?.durationSeconds ?? 12 })" />
+          <div class="dur-unit">
+            <input v-model.number="sShot.durationSeconds" type="number" min="1" max="15" class="dur" :title="tr('shot.durationTitle')" placeholder="12" @change="s.updateShot({ durationSeconds: sShot?.durationSeconds ?? 12 })" />
+            <span>s</span>
+          </div>
         </label>
-        <label class="ctl" :title="tr('shot.production.aspectHint')">
+        <label class="param-cell" :title="tr('shot.production.aspectHint')">
           <span class="ctl-label">{{ tr('shot.production.aspect') }}</span>
           <select :value="sShot.aspectRatio" @change="s.updateShot({ aspectRatio: ($event.target as HTMLSelectElement).value })">
             <option>16:9</option><option>9:16</option><option>4:3</option><option>3:4</option><option>1:1</option>
           </select>
         </label>
-        <label v-if="activeProvider?.id === 'runninghub'" class="ctl">
+        <label v-if="activeProvider?.id === 'runninghub'" class="param-cell">
           <span class="ctl-label">{{ tr('shot.outputPixels') }}</span>
           <select v-model.number="megapixels" :title="tr('shot.outputPixelsTitle')">
             <option :value="0.6">0.6 MP</option>
@@ -798,45 +881,100 @@ function localizeRequirement(value: string): string {
             <option :value="2">2.0 MP</option>
           </select>
         </label>
-        <label class="ctl">
-          <span class="ctl-label">StoryBeat</span>
-          <select v-model="sShot.storyBeatId" @change="s.updateShot({ storyBeatId: sShot?.storyBeatId })">
-            <option :value="null">— {{ tr('shot.notLinked') }} —</option>
-            <option v-for="b in sDetail?.beats ?? []" :key="b.id" :value="b.id">{{ b.title }}</option>
-          </select>
-        </label>
-        <label class="ctl">
-          <span class="ctl-label">{{ tr('shot.primaryCharacterCreature') }}</span>
-          <select v-model="sShot.primaryCharacterId" @change="s.updateShot({ primaryCharacterId: sShot?.primaryCharacterId })">
-            <option :value="null">— {{ tr('shot.notSet') }} —</option>
-            <option v-for="e in sDetail?.entities.filter((x) => x.kind === 'character' || x.kind === 'creature') ?? []" :key="e.id" :value="e.id">{{ e.name }}</option>
-          </select>
-        </label>
-        <label class="ctl">
-          <span class="ctl-label">{{ tr('shot.scene') }}</span>
-          <select v-model="sShot.sceneId" @change="s.updateShot({ sceneId: sShot?.sceneId })">
-            <option :value="null">— {{ tr('shot.notSet') }} —</option>
-            <option v-for="e in sDetail?.entities.filter((x) => x.kind === 'scene') ?? []" :key="e.id" :value="e.id">{{ e.name }}</option>
-          </select>
-        </label>
+      </div>
+
+      <div v-if="(!props.compact || compactTab === 'overview') && (secondarySummary.length || (renderReadiness?.canResolveFrame && !renderReadiness.ready))" class="param-chips">
+        <span v-for="item in secondarySummary" :key="item" class="badge no-dot">{{ item }}</span>
+        <span class="badge no-dot">{{ functionLabel(sShot.shotFunction) }}</span>
+        <button v-if="renderReadiness?.canResolveFrame && !renderReadiness.ready" class="sm" @click="resolveRenderDependency">{{ tr('shot.bindPreviousLastFrame') }}</button>
+      </div>
+
+      <!-- Collapsible secondary parameters & danger zone -->
+      <div v-if="moreControlsOpen" class="more-params">
+        <div class="more-params-grid">
+          <label class="param-cell">
+            <span class="ctl-label">{{ tr('shot.renderDependency') }}</span>
+            <select :value="sShot.renderDependencyMode" @change="updateRenderDependency(($event.target as HTMLSelectElement).value as ShotRenderDependencyMode)">
+              <option value="auto">{{ tr('shot.dependency.auto') }}</option>
+              <option value="independent">{{ tr('shot.dependency.independent') }}</option>
+              <option value="planned">{{ tr('shot.dependency.planned') }}</option>
+              <option value="previous_take">{{ tr('shot.dependency.previousTake') }}</option>
+              <option value="manual_frame">{{ tr('shot.dependency.manualFrame') }}</option>
+            </select>
+          </label>
+          <label class="param-cell">
+            <span class="ctl-label">{{ tr('pages.story.beats') }}</span>
+            <select v-model="sShot.storyBeatId" @change="s.updateShot({ storyBeatId: sShot?.storyBeatId })">
+              <option :value="null">— {{ tr('shot.notLinked') }} —</option>
+              <option v-for="b in sDetail?.beats ?? []" :key="b.id" :value="b.id">{{ b.title }}</option>
+            </select>
+          </label>
+          <label class="param-cell">
+            <span class="ctl-label">{{ tr('shot.primaryCharacterCreature') }}</span>
+            <select v-model="sShot.primaryCharacterId" @change="s.updateShot({ primaryCharacterId: sShot?.primaryCharacterId })">
+              <option :value="null">— {{ tr('shot.notSet') }} —</option>
+              <option v-for="e in sDetail?.entities.filter((x) => x.kind === 'character' || x.kind === 'creature') ?? []" :key="e.id" :value="e.id">{{ e.name }}</option>
+            </select>
+          </label>
+          <label class="param-cell">
+            <span class="ctl-label">{{ tr('shot.scene') }}</span>
+            <select v-model="sShot.sceneId" @change="s.updateShot({ sceneId: sShot?.sceneId })">
+              <option :value="null">— {{ tr('shot.notSet') }} —</option>
+              <option v-for="e in sDetail?.entities.filter((x) => x.kind === 'scene') ?? []" :key="e.id" :value="e.id">{{ e.name }}</option>
+            </select>
+          </label>
+          <label class="param-cell" :title="tr('shot.screenDirection.intentionalHint')">
+            <span class="ctl-label">{{ tr('shot.screenDirection.label') }}</span>
+            <select :value="sShot.screenDirection ?? 'neutral'" @change="s.updateShot({ screenDirection: ($event.target as HTMLSelectElement).value as 'left_to_right' | 'right_to_left' | 'neutral' })">
+              <option value="left_to_right">{{ tr('shot.screenDirection.left_to_right') }}</option>
+              <option value="right_to_left">{{ tr('shot.screenDirection.right_to_left') }}</option>
+              <option value="neutral">{{ tr('shot.screenDirection.neutral') }}</option>
+            </select>
+          </label>
+        </div>
+        <div class="more-params-foot">
+          <label class="ctl check-ctl" :title="tr('shot.screenDirection.intentionalHint')">
+            <input type="checkbox" :checked="sShot.intentionalReversal" @change="s.updateShot({ intentionalReversal: ($event.target as HTMLInputElement).checked })" />
+            <span class="ctl-label">{{ tr('shot.screenDirection.intentional') }}</span>
+          </label>
+          <button class="sm danger ghost" :title="tr('shot.deleteTitle')" @click="deleteThisShot">🗑 {{ tr('shot.deleteShot') }}</button>
+        </div>
       </div>
     </header>
 
-    <section v-if="sDetail?.guide" class="panel shot-guide">
-      <GuideStepper :stages="sDetail.guide.state.steps" class="shot-guide-steps" />
+    <!-- Studio Inspector compact tab bar -->
+    <nav v-if="props.compact" class="compact-tabs" role="tablist">
+      <button
+        v-for="tab in compactTabs"
+        :key="tab.id"
+        type="button"
+        role="tab"
+        class="compact-tab"
+        :class="[tab.state, { active: compactTab === tab.id }]"
+        :aria-selected="compactTab === tab.id"
+        @click="selectCompactTab(tab.id)"
+      >
+        <i v-if="tab.state" />
+        <span>{{ tab.label }}</span>
+        <b v-if="tab.count" class="num">{{ tab.count }}</b>
+      </button>
+    </nav>
+
+    <section v-if="sDetail?.guide && (!props.compact || compactTab === 'overview')" class="panel shot-guide">
+      <GuideStepper :stages="sDetail.guide.state.steps" :compact="props.compact" class="shot-guide-steps" />
       <div class="next-action">
         <div class="next-copy">
           <span class="next-kicker">{{ tr('shot.nextStep') }}</span>
           <strong>{{ localizedNextAction(sDetail.guide.nextAction).title }}</strong>
           <span class="muted">{{ localizedNextAction(sDetail.guide.nextAction).description }}</span>
         </div>
-        <button class="primary" @click="openGuideAction(sDetail.guide.nextAction)">{{ guideActionLabel }}</button>
+        <button class="primary sm" @click="openGuideAction(sDetail.guide.nextAction)">{{ guideActionLabel }}</button>
       </div>
     </section>
 
-    <!-- Single-page workflow: sticky preview + stacked sections -->
+    <!-- Workflow layout: 2-col desktop desk OR focused tabbed studio inspector -->
     <div class="workspace-grid">
-      <aside class="side-col">
+      <aside v-if="!props.compact || compactTab === 'overview'" class="side-col">
         <section class="stage panel">
           <div class="panel-title spread">
             <span>{{ tr('shot.directorMonitor') }}</span>
@@ -848,7 +986,7 @@ function localizeRequirement(value: string): string {
               :src="takeVideoUrl(sSelected.id)"
               :poster="sSelected.posterPath ? fileUrl(sSelected.posterPath) : undefined"
               :label="`Selected take ${sSelected.id}`"
-              :max-height="420"
+              :max-height="props.compact ? 240 : 420"
             />
             <div v-else class="empty-stage">
               <img v-if="firstFrameThumb" :src="firstFrameThumb" class="ff-preview" alt="first frame" />
@@ -863,36 +1001,63 @@ function localizeRequirement(value: string): string {
               </div>
             </div>
             <div v-if="sSelected" class="muted selected-info">
-              {{ tr('shot.currentSelected') }}<span class="mono">{{ sSelected.id }}</span> · {{ sSelected.duration.toFixed(1) }}s
+              {{ tr('shot.currentSelected') }}<span class="mono">{{ sSelected.id }}</span> · <span class="num">{{ sSelected.duration.toFixed(1) }}s</span>
               <button class="sm ghost" @click="guarded(() => s.rejectTake(sSelected!.id), tr('shot.toast.selectionCancelled'))">{{ tr('shot.takes.cancelSelection') }}</button>
             </div>
           </div>
         </section>
 
         <div class="panel">
-          <div class="panel-title">{{ tr('shot.continuity') }}</div>
-          <div class="panel-body col">
-            <div class="row"><span class="status-dot" :style="{ background: sDetail?.continuityLatest?.visualActual?.state ? 'var(--ok)' : 'var(--line-2)' }"></span><span class="muted">{{ tr('shot.actualCommitted') }}</span></div>
-            <div class="row"><span class="status-dot" :style="{ background: sPlan?.plan.continuity.plannedStartState ? 'var(--info)' : 'var(--line-2)' }"></span><span class="muted">{{ tr('shot.planned') }}</span></div>
-            <div v-if="sDetail?.continuityLatest?.visualActual?.state" class="muted mono state-box">
-              {{ JSON.stringify(sDetail.continuityLatest.visualActual.state, null, 1).slice(0, 500) }}
+          <div class="panel-title spread">
+            <span>{{ tr('shot.continuity') }}</span>
+            <div class="row cont-dots">
+              <span class="cont-pill" :class="{ on: Boolean(sDetail?.continuityLatest?.visualActual?.state) }">{{ tr('shot.actualCommitted') }}</span>
+              <span class="cont-pill planned" :class="{ on: Boolean(sPlan?.plan.continuity.plannedStartState) }">{{ tr('shot.planned') }}</span>
             </div>
-            <button class="sm" @click="scrollToSection('design')">{{ tr('shot.editPlannedContinuity') }} →</button>
-            <button class="sm" :disabled="!sDetail?.continuityLatest?.visualActual?.state" @click="inheritContinuity">
-              {{ tr('shot.inheritContinuity') }}
-            </button>
+          </div>
+          <div class="panel-body col">
+            <div v-if="continuitySummary" class="cont-card">
+              <template v-if="continuitySummary.hasContent">
+                <div v-if="continuitySummary.env.length" class="cont-tags">
+                  <span v-for="item in continuitySummary.env" :key="item.label" class="cont-tag">
+                    <em>{{ item.label }}</em>{{ item.value }}
+                  </span>
+                </div>
+                <div v-for="ch in continuitySummary.characters" :key="ch.name" class="cont-char">
+                  <strong>{{ ch.name }}</strong>
+                  <span>{{ ch.details.join(' · ') }}</span>
+                </div>
+                <div v-for="v in continuitySummary.vehicles" :key="v.name" class="cont-char">
+                  <strong>{{ v.name }}</strong>
+                  <span>{{ v.value }}</span>
+                </div>
+                <p v-if="continuitySummary.notes" class="cont-notes">{{ continuitySummary.notes }}</p>
+              </template>
+              <span v-else class="muted">{{ tr('common.noDetails') }}</span>
+              <details class="raw-json-details">
+                <summary>{{ tr('common.rawData') }}</summary>
+                <pre class="muted mono state-box">{{ JSON.stringify(sDetail?.continuityLatest?.visualActual?.state, null, 2) }}</pre>
+              </details>
+            </div>
+            <span v-else class="muted">{{ tr('common.noDetails') }}</span>
+            <div class="row wrap">
+              <button class="sm" @click="scrollToSection('design')">{{ tr('shot.editPlannedContinuity') }} →</button>
+              <button class="sm" :disabled="!sDetail?.continuityLatest?.visualActual?.state" @click="inheritContinuity">
+                {{ tr('shot.inheritContinuity') }}
+              </button>
+            </div>
           </div>
         </div>
       </aside>
 
-      <div class="flow-col">
-        <nav class="flow-nav">
-          <button v-for="item in flowNav" :key="item.id" class="flow-chip" :class="item.state" @click="scrollToSection(item.id)">
-            <i />{{ item.label }}
+      <div v-if="!props.compact || compactTab !== 'overview'" class="flow-col">
+        <nav v-if="!props.compact" class="flow-nav">
+          <button v-for="item in flowNav" :key="item.id" class="flow-chip" :class="[item.state, { active: activeFlowSection === item.id }]" @click="scrollToSection(item.id)">
+            <i />{{ item.label }}<span v-if="item.count" class="flow-chip-count num">{{ item.count }}</span>
           </button>
         </nav>
 
-        <section id="sec-design" class="flow-section">
+        <section v-if="!props.compact || compactTab === 'design'" id="sec-design" class="flow-section">
           <div class="flow-head">
             <span class="flow-step">1</span>
             <strong>{{ tr('shot.plan.shotDesign') }}</strong>
@@ -910,17 +1075,17 @@ function localizeRequirement(value: string): string {
           />
         </section>
 
-        <section id="sec-composer" class="flow-section">
+        <section v-if="!props.compact || compactTab === 'composer'" id="sec-composer" class="flow-section">
           <div class="flow-head">
             <span class="flow-step">2</span>
             <strong>{{ tr('shot.composer.title') }}</strong>
             <span class="badge no-dot">{{ tr('shot.composer.optional') }}</span>
-            <button class="sm ghost composer-toggle" type="button" @click="toggleComposer">
+            <button v-if="!props.compact" class="sm ghost composer-toggle" type="button" @click="toggleComposer">
               {{ composerOpen ? tr('shot.composer.collapse') : tr('shot.composer.expand') }}
             </button>
           </div>
-          <p v-if="!composerOpen" class="muted composer-summary">{{ tr('shot.composer.summary') }}</p>
-          <div v-show="composerOpen" class="composer-body">
+          <p v-if="!composerOpen && !props.compact" class="muted composer-summary">{{ tr('shot.composer.summary') }}</p>
+          <div v-show="composerOpen || props.compact" class="composer-body">
             <ShotComposerHost
               v-if="composerMounted && sShot"
               :shot="sShot"
@@ -931,7 +1096,7 @@ function localizeRequirement(value: string): string {
           </div>
         </section>
 
-        <section id="sec-references" class="flow-section">
+        <section v-if="!props.compact || compactTab === 'references'" id="sec-references" class="flow-section">
           <div class="flow-head">
             <span class="flow-step">3</span>
             <strong>{{ tr('shot.tab.references') }}</strong>
@@ -969,7 +1134,7 @@ function localizeRequirement(value: string): string {
           <ShotProductionPanel :shot="sShot" @updated="s.load" />
         </section>
 
-        <section id="sec-prompt" class="flow-section">
+        <section v-if="!props.compact || compactTab === 'prompt'" id="sec-prompt" class="flow-section">
           <div class="flow-head">
             <span class="flow-step">4</span>
             <strong>{{ tr('shot.tab.prompt') }}</strong>
@@ -984,7 +1149,7 @@ function localizeRequirement(value: string): string {
           />
         </section>
 
-        <section id="sec-preflight" class="flow-section">
+        <section v-if="!props.compact || compactTab === 'preflight'" id="sec-preflight" class="flow-section">
           <div class="flow-head">
             <span class="flow-step">5</span>
             <strong>{{ tr('shot.tab.preflight') }}</strong>
@@ -1005,7 +1170,7 @@ function localizeRequirement(value: string): string {
           />
         </section>
 
-        <section id="sec-takes" ref="takesSection" class="flow-section takes-section">
+        <section v-if="!props.compact || compactTab === 'takes'" id="sec-takes" ref="takesSection" class="flow-section takes-section">
           <div class="flow-head">
             <span class="flow-step">6</span>
             <strong>Takes</strong>
@@ -1038,7 +1203,7 @@ function localizeRequirement(value: string): string {
           </div>
         </section>
 
-        <section id="sec-external" class="flow-section">
+        <section v-if="!props.compact || compactTab === 'external'" id="sec-external" class="flow-section">
           <div class="flow-head">
             <span class="flow-step">7</span>
             <strong>{{ tr('shot.tab.external') }}</strong>
@@ -1108,89 +1273,147 @@ function localizeRequirement(value: string): string {
 </template>
 
 <style scoped>
-.desk { padding: 18px 28px 40px; max-width: 1720px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
-.crumbs { display: flex; align-items: center; gap: 8px; font-size: 12.5px; }
+.desk { padding: 18px 28px 44px; max-width: 1720px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+.crumbs { display: flex; align-items: center; gap: 8px; font-size: 12px; }
 .crumb-link { color: var(--text-2); }
 .crumb-link:hover { color: var(--accent-text); text-decoration: none; }
 .desk-header { display: flex; flex-direction: column; gap: 10px; }
-.desk-header h1 { font-size: 28px; line-height: 1.15; margin: 0; font-weight: 700; letter-spacing: -0.03em; }
-.shot-guide { padding: 16px 20px; display: grid; grid-template-columns: minmax(420px, 0.9fr) minmax(360px, 1.1fr); gap: 28px; align-items: center; border-color: var(--accent-line); }
+.desk-title-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.desk-header h1 { font-size: 24px; line-height: 1.2; margin: 0; font-weight: 700; letter-spacing: -0.025em; }
+.more-toggle { flex: none; display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--line); background: var(--bg-2); color: var(--text-2); }
+.more-toggle:hover, .more-toggle.open { border-color: var(--line-2); background: var(--bg-3); color: var(--text); }
+.more-count { font-size: 10.5px; padding: 0 5px; border-radius: 999px; background: var(--bg-subtle); color: var(--text-3); }
+.more-chev { font-size: 10px; color: var(--text-3); }
+
+.primary-params {
+  display: grid; grid-template-columns: minmax(180px, 1.8fr) 92px 96px; gap: 8px;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg-2);
+}
+.primary-params.has-mp { grid-template-columns: minmax(180px, 1.8fr) 92px 96px 104px; }
+.param-cell { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.param-cell select, .param-cell input { width: 100%; padding: 6px 9px; font-size: 12.5px; }
+.ctl-label { font-size: 11px; font-weight: 550; color: var(--text-3); white-space: nowrap; }
+.dur-unit { display: flex; align-items: center; gap: 4px; }
+.dur-unit .dur { width: 100%; min-width: 0; text-align: center; }
+.dur-unit span { font-size: 12px; color: var(--text-3); flex: none; }
+.param-chips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+.more-params {
+  display: grid; gap: 10px; padding: 12px;
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg-3);
+}
+.more-params-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.more-params-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 8px; border-top: 1px solid var(--line); }
+
+.shot-guide { padding: 12px 16px; display: grid; grid-template-columns: minmax(340px, 0.9fr) minmax(300px, 1.1fr); gap: 20px; align-items: center; }
 .shot-guide-steps { --guide-count: 4; }
-.next-action { min-width: 0; padding-left: 24px; border-left: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 18px; }
+.next-action { min-width: 0; padding-left: 20px; border-left: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 14px; }
 .next-copy { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.next-copy strong { font-size: 14px; }
-.next-kicker { color: var(--accent-text); font-size: 10.5px; font-weight: 800; letter-spacing: 0.12em; }
+.next-copy strong { font-size: 13.5px; }
+.next-kicker { color: var(--accent-text); font-size: 10px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; }
 .next-action button { flex: none; }
 .wrap { flex-wrap: wrap; }
-.controls { flex-wrap: wrap; gap: 10px; }
 .ctl { display: flex; align-items: center; gap: 6px; }
-.ctl-label { font-size: 11.5px; color: var(--text-3); white-space: nowrap; }
-.ctl select, .ctl input { max-width: 150px; }
-.mode-ctl select { width: 210px; max-width: 210px; }
-.dur { width: 60px; }
+
 /* single-page workflow layout */
-.workspace-grid { display: grid; grid-template-columns: minmax(300px, 400px) minmax(0, 1fr); gap: 16px; align-items: start; }
+.workspace-grid { display: grid; grid-template-columns: minmax(300px, 380px) minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 1260px) {
+  .desk:not(.compact) .workspace-grid { grid-template-columns: minmax(0, 1fr); }
+  .desk:not(.compact) .side-col { position: static; }
+  .desk:not(.compact) .shot-guide { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .desk:not(.compact) .next-action { padding-left: 0; padding-top: 10px; border-left: 0; border-top: 1px solid var(--line); }
+}
 .side-col { position: sticky; top: 14px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .flow-col { min-width: 0; display: flex; flex-direction: column; gap: 14px; }
 .flow-nav {
   position: sticky; top: 0; z-index: 6;
   display: flex; gap: 6px; flex-wrap: wrap;
   padding: 8px 0 10px; margin-bottom: 2px;
-  background: color-mix(in srgb, var(--bg) 90%, transparent);
-  backdrop-filter: blur(6px);
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  backdrop-filter: blur(8px);
   border-bottom: 1px solid var(--line);
 }
 .flow-chip {
   display: inline-flex; align-items: center; gap: 6px;
-  padding: 5px 11px; border: 1px solid var(--line); border-radius: 999px;
-  background: var(--bg-2); color: var(--text-2); font-size: 12px; box-shadow: none;
+  padding: 5px 10px; border: 1px solid var(--line); border-radius: var(--radius-pill);
+  background: var(--bg-2); color: var(--text-2); font-size: 12px;
 }
 .flow-chip:hover { border-color: var(--line-2); color: var(--text); }
+.flow-chip.active { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
 .flow-chip i { width: 6px; height: 6px; border-radius: 50%; background: var(--line-3); }
 .flow-chip.done i { background: var(--ok); }
 .flow-chip.dirty i { background: var(--warn); }
+.flow-chip-count { font-size: 10.5px; padding: 0 5px; border-radius: 999px; background: var(--bg-subtle); color: var(--text-3); }
+
+/* structured continuity summary */
+.cont-dots { gap: 4px; }
+.cont-pill {
+  font-size: 10.5px; padding: 1px 7px; border-radius: 999px;
+  border: 1px solid var(--line); color: var(--text-3); background: var(--bg-subtle);
+}
+.cont-pill.on { border-color: color-mix(in srgb, var(--ok) 36%, transparent); background: var(--ok-soft); color: var(--ok); font-weight: 600; }
+.cont-pill.planned.on { border-color: color-mix(in srgb, var(--info) 36%, transparent); background: var(--info-soft); color: var(--info); }
+.cont-card { display: grid; gap: 8px; }
+.cont-tags { display: flex; flex-wrap: wrap; gap: 5px; }
+.cont-tag {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 11.5px; padding: 3px 8px; border-radius: 6px;
+  background: var(--bg-subtle); border: 1px solid var(--line); color: var(--text);
+}
+.cont-tag em { font-style: normal; color: var(--text-3); }
+.cont-char {
+  display: grid; gap: 2px; padding: 7px 9px; border-radius: 7px;
+  background: var(--bg-3); border: 1px solid var(--line); font-size: 12px;
+}
+.cont-char strong { font-size: 12px; color: var(--text); }
+.cont-char span { color: var(--text-2); line-height: 1.45; }
+.cont-notes { margin: 0; font-size: 12px; color: var(--text-2); line-height: 1.5; }
+.raw-json-details { margin-top: 2px; }
+.raw-json-details summary { cursor: pointer; font-size: 11px; color: var(--text-3); user-select: none; }
+.raw-json-details summary:hover { color: var(--text-2); }
+
 .composer-toggle { margin-left: auto; }
 .composer-summary { margin: 0; }
 .composer-body { min-width: 0; }
 .flow-section {
   display: grid; gap: 12px; min-width: 0;
-  padding: 18px;
+  padding: 16px 18px;
   background: var(--bg-2);
   border: 1px solid var(--line);
   border-radius: var(--radius);
   box-shadow: var(--shadow-1);
-  scroll-margin-top: 64px;
+  scroll-margin-top: 60px;
 }
 .flow-head { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
-.flow-head strong { font-size: 14.5px; }
-.flow-step { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--accent-soft); color: var(--accent-text); font-size: 11.5px; font-weight: 800; flex: none; }
+.flow-head strong { font-size: 14px; }
+.flow-step { display: grid; place-items: center; width: 21px; height: 21px; border-radius: 6px; background: var(--accent-soft); color: var(--accent-text); font-size: 11px; font-weight: 700; flex: none; font-variant-numeric: tabular-nums; }
 .requirements-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .req-item { display: flex; align-items: center; gap: 6px; }
 .stage, .inspector { min-width: 0; }
 .req-row { display: flex; flex-direction: column; gap: 2px; }
 .req-detail { padding-left: 4px; }
 .rail-link { font-size: 12px; }
-.stage .empty-stage { min-height: 260px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; color: var(--text-2); text-align: center; }
-.ff-preview { max-height: 220px; max-width: 80%; border-radius: var(--radius-sm); box-shadow: var(--shadow-2); opacity: 0.85; }
-.empty-stage-text { line-height: 1.7; }
-.selected-info { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.stage .empty-stage { min-height: 220px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--text-2); text-align: center; }
+.ff-preview { max-height: 200px; max-width: 90%; border-radius: var(--radius-sm); border: 1px solid var(--line); object-fit: cover; }
+.empty-stage-text { line-height: 1.65; font-size: 12.5px; }
+.selected-info { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
 .dirty-dot { color: var(--warn); font-size: 9px; margin-left: 3px; }
-.check-ctl { gap: 4px; }
+.check-ctl { gap: 6px; cursor: pointer; }
 .external-flow { display: grid; gap: 10px; }
 .external-intro { display: flex; flex-direction: column; gap: 3px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
-.external-intro strong { font-size: 15px; }
+.external-intro strong { font-size: 14.5px; }
 .external-skills { font-size: 12px; font-weight: 600; }
 .external-intro span { color: var(--text-2); font-size: 11.5px; line-height: 1.5; }
-.external-step { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 10px; padding: 11px 0; border-bottom: 1px solid var(--line); }
+.external-step { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
 .external-step:last-child { border-bottom: 0; }
-.step-number { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--accent-soft); color: var(--accent-text); font-size: 12px; font-weight: 800; }
+.step-number { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; background: var(--accent-soft); color: var(--accent-text); font-size: 11.5px; font-weight: 700; }
 .step-content { min-width: 0; display: grid; gap: 8px; }
 .step-content p { margin: 0; line-height: 1.5; }
 .format-example { border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg-subtle); overflow: hidden; }
-.format-example summary { padding: 8px 10px; cursor: pointer; color: var(--text-2); font-size: 11.5px; }
+.format-example summary { padding: 7px 10px; cursor: pointer; color: var(--text-2); font-size: 11.5px; }
 .format-example pre { margin: 0; padding: 10px; border-top: 1px solid var(--line); overflow: auto; color: var(--text-2); font: 11px/1.5 var(--mono); white-space: pre-wrap; }
 .paste-field { margin: 0; }
-.paste-field textarea { width: 100%; min-height: 190px; font-family: var(--mono); font-size: 11.5px; line-height: 1.5; }
+.paste-field textarea { width: 100%; min-height: 180px; font-family: var(--mono); font-size: 11.5px; line-height: 1.5; }
 .parse-message { padding: 8px 10px; border-radius: var(--radius-sm); font-size: 11.5px; }
 .parse-message.bad { background: var(--bad-soft); color: var(--bad); }
 .parse-message.warn { background: var(--warn-soft); color: var(--warn); }
@@ -1200,21 +1423,57 @@ function localizeRequirement(value: string): string {
 .takes-head { padding: 4px 2px 10px; }
 .takes-head h2 { margin: 0; font-size: 16px; font-family: var(--serif); }
 .sep { border-top: 1px dashed var(--line); margin: 8px 0; }
-.state-box { font-size: 11px; white-space: pre-wrap; background: var(--inset); border-radius: 4px; padding: 6px; max-height: 180px; overflow: auto; }
+.state-box { font-size: 11px; white-space: pre-wrap; background: var(--inset); border: 1px solid var(--line); border-radius: 6px; padding: 8px; margin: 6px 0 0; max-height: 180px; overflow: auto; }
 .ai-note { margin-top: 10px; }
 .ai-text { font-family: var(--mono); font-size: 12px; white-space: pre-wrap; padding: 10px; margin: 0; color: var(--text-2); }
 </style>
 
 <style scoped>
-/* Compact mode for the Studio inspector: single column, no page chrome. */
-.desk.compact { padding: 8px 12px 28px; max-width: none; gap: 10px; }
+/* Compact tabbed mode for Studio Inspector */
+.desk.compact { padding: 0 0 24px; max-width: none; gap: 0; }
 .desk.compact .crumbs { display: none; }
-.desk.compact .desk-header h1 { font-size: 18px; }
-.desk.compact .shot-guide { grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 12px; }
-.desk.compact .next-action { padding-left: 0; border-left: 0; }
-.desk.compact .workspace-grid { grid-template-columns: minmax(0, 1fr); }
-.desk.compact .side-col { position: static; }
-.desk.compact .controls .ctl select { max-width: 140px; }
-.desk.compact .mode-ctl select { width: 160px; max-width: 160px; }
-.desk.compact .flow-section { padding: 12px; }
+.desk.compact .desk-header { padding: 10px 14px 10px; gap: 8px; border-bottom: 1px solid var(--line); background: var(--bg-2); }
+.desk.compact .desk-header h1 { font-size: 15.5px; }
+.desk.compact .primary-params { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 8px; gap: 6px; background: var(--bg-3); }
+.desk.compact .primary-params.has-mp { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.desk.compact .primary-params .param-mode { grid-column: 1 / -1; }
+
+.compact-tabs {
+  position: sticky; top: 0; z-index: 8;
+  display: flex; align-items: center; gap: 2px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-2);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.compact-tabs::-webkit-scrollbar { display: none; }
+.compact-tab {
+  position: relative; flex: none;
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 9px 9px; border: 0; border-radius: 0; background: transparent;
+  color: var(--text-2); font-size: 12px; font-weight: 500; white-space: nowrap;
+}
+.compact-tab:hover { color: var(--text); background: transparent; }
+.compact-tab.active { color: var(--accent-text); font-weight: 650; }
+.compact-tab.active::after {
+  content: ''; position: absolute; left: 6px; right: 6px; bottom: 0; height: 2px;
+  border-radius: 2px 2px 0 0; background: var(--accent);
+}
+.compact-tab i { width: 5px; height: 5px; border-radius: 50%; background: var(--line-3); }
+.compact-tab.done i { background: var(--ok); }
+.compact-tab.dirty i { background: var(--warn); }
+.compact-tab b {
+  font-size: 10px; padding: 0 5px; border-radius: 999px;
+  background: var(--bg-subtle); color: var(--text-3);
+}
+.compact-tab.active b { background: var(--accent-soft); color: var(--accent-text); }
+
+.desk.compact .shot-guide { margin: 12px 14px 0; grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 11px 12px; }
+.desk.compact .next-action { padding-left: 0; padding-top: 8px; border-left: 0; border-top: 1px solid var(--line); }
+.desk.compact .workspace-grid { grid-template-columns: minmax(0, 1fr); padding: 12px 14px 0; gap: 12px; }
+.desk.compact .side-col { position: static; gap: 12px; }
+.desk.compact .stage .empty-stage { min-height: 150px; }
+.desk.compact .flow-section { padding: 0; border: 0; background: transparent; box-shadow: none; }
+.desk.compact .flow-head { display: none; }
 </style>

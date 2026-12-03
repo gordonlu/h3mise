@@ -414,12 +414,24 @@ function finishNoteEdit(take: Take): void {
   noteEdit.value = null;
 }
 
+const openMenuId = ref<string | null>(null);
+
+function closeMenu(): void {
+  openMenuId.value = null;
+}
+
+function toggleMenu(takeId: string): void {
+  openMenuId.value = openMenuId.value === takeId ? null : takeId;
+}
+
 onMounted(() => {
   window.addEventListener('keydown', onKey);
+  window.addEventListener('click', closeMenu);
   if (needsContinuity.value && props.selectedTakeId) void openCommit(props.selectedTakeId, false);
 });
 onUnmounted(() => {
   window.removeEventListener('keydown', onKey);
+  window.removeEventListener('click', closeMenu);
   if (noteTimer) clearTimeout(noteTimer);
 });
 </script>
@@ -610,7 +622,7 @@ onUnmounted(() => {
                 :title="tr('shot.takes.linkCharacterState')"
                 @change="commitForm.characterStates[ch.id] = ($event.target as HTMLSelectElement).value || undefined as never"
               >
-                <option value="">— CharacterState —</option>
+                <option value="">— {{ tr('shot.takes.linkCharacterState') }} —</option>
                 <option v-for="st in statesOf(ch.id)" :key="st.id" :value="st.id">{{ st.name }}</option>
               </select>
             </div>
@@ -690,32 +702,47 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <!-- contextual primary actions -->
-          <div class="row wrap">
-            <template v-if="t.status === 'candidate'">
-              <button class="sm primary" :disabled="busyId === t.id" :title="tr('shot.takes.selectTitle')" @click="selectAndOpenCommit(t.id)">{{ tr('shot.takes.selectThis') }}</button>
-              <button class="sm" @click="openCommit(t.id)">{{ tr('shot.takes.selectAndFill') }}</button>
-              <button class="sm danger ghost" :title="tr('shot.takes.rejectTitle')" @click="run(t.id, () => onReject(t.id))">Reject</button>
-            </template>
-            <template v-else-if="t.status === 'selected'">
-              <button class="sm primary" @click="openCommit(t.id)">{{ committedTakeId === t.id ? tr('shot.takes.viewUpdateContinuity') : tr('shot.takes.nextFillContinuity') }}</button>
-              <button class="sm danger ghost" @click="run(t.id, () => onReject(t.id))">{{ tr('shot.takes.cancelSelection') }}</button>
-            </template>
-            <template v-else>
-              <button class="sm primary" :disabled="busyId === t.id" @click="run(t.id, () => onSelect(t.id))">{{ tr('shot.takes.selectInstead') }}</button>
-              <button class="sm danger" :disabled="busyId === t.id" @click="removeRejectedTake(t)">{{ tr('common.delete') }}</button>
-            </template>
-          </div>
-
-          <div class="row wrap take-tools">
-            <button class="sm" :class="{ 'slot-a': slotA === t.id }" :title="tr('shot.takes.compareSlotTitle', { slot: 'A' })" @click="assignSlot(t.id, 'A')">A</button>
-            <button class="sm" :class="{ 'slot-b': slotB === t.id }" :title="tr('shot.takes.compareSlotTitle', { slot: 'B' })" @click="assignSlot(t.id, 'B')">B</button>
-            <button class="sm ghost" :title="tr('shot.takes.lastFrameBridgeTitle')" @click="onUseLastFrame(t.id)">↗ {{ tr('shot.takes.lastFrameAsFirst') }}</button>
-            <button class="sm ghost" :title="tr('shot.takes.firstFrameReferenceTitle')" @click="onUseFirstFrame(t.id)">↗ {{ tr('shot.takes.firstFrameAsReference') }}</button>
-            <button v-if="aiEnabled" class="sm ghost" @click="onAiDiagnose(t.id)">{{ tr('shot.takes.aiDiagnosis') }}</button>
-            <button v-if="sourceTakeFor(t)" class="sm ghost" @click="compareWithSource(t)">{{ tr('shot.takes.compareWithSource') }}</button>
-            <button class="sm ghost" @click="openReview(t)">{{ tr('shot.takes.reviewRecord') }}</button>
-            <button class="sm ghost" @click="openRevision(t)">{{ tr('shot.takes.startRevision') }}</button>
+          <!-- contextual primary actions + compact compare & overflow menu -->
+          <div class="take-actions-bar">
+            <div class="row wrap grow">
+              <template v-if="t.status === 'candidate'">
+                <button class="sm primary" :disabled="busyId === t.id" :title="tr('shot.takes.selectTitle')" @click="selectAndOpenCommit(t.id)">{{ tr('shot.takes.selectThis') }}</button>
+                <button class="sm danger ghost" :title="tr('shot.takes.rejectTitle')" @click="run(t.id, () => onReject(t.id))">Reject</button>
+              </template>
+              <template v-else-if="t.status === 'selected'">
+                <button class="sm primary" @click="openCommit(t.id)">{{ committedTakeId === t.id ? tr('shot.takes.viewUpdateContinuity') : tr('shot.takes.nextFillContinuity') }}</button>
+                <button class="sm danger ghost" @click="run(t.id, () => onReject(t.id))">{{ tr('shot.takes.cancelSelection') }}</button>
+              </template>
+              <template v-else>
+                <button class="sm primary" :disabled="busyId === t.id" @click="run(t.id, () => onSelect(t.id))">{{ tr('shot.takes.selectInstead') }}</button>
+                <button class="sm danger" :disabled="busyId === t.id" @click="removeRejectedTake(t)">{{ tr('common.delete') }}</button>
+              </template>
+            </div>
+            <div class="row take-right-tools">
+              <button class="sm slot-btn" :class="{ 'slot-a': slotA === t.id }" :title="tr('shot.takes.compareSlotTitle', { slot: 'A' })" @click="assignSlot(t.id, 'A')">A</button>
+              <button class="sm slot-btn" :class="{ 'slot-b': slotB === t.id }" :title="tr('shot.takes.compareSlotTitle', { slot: 'B' })" @click="assignSlot(t.id, 'B')">B</button>
+              <div class="take-menu-wrap" @click.stop>
+                <button
+                  type="button"
+                  class="sm ghost take-menu-btn"
+                  :class="{ open: openMenuId === t.id }"
+                  :title="tr('common.more')"
+                  :aria-label="tr('common.more')"
+                  :aria-expanded="openMenuId === t.id"
+                  @click="toggleMenu(t.id)"
+                >⋯</button>
+                <div v-if="openMenuId === t.id" class="take-menu" role="menu">
+                  <button v-if="t.status === 'candidate'" type="button" class="take-menu-item" role="menuitem" @click="closeMenu(); openCommit(t.id)">{{ tr('shot.takes.selectAndFill') }}</button>
+                  <button type="button" class="take-menu-item" role="menuitem" :title="tr('shot.takes.lastFrameBridgeTitle')" @click="closeMenu(); onUseLastFrame(t.id)">↗ {{ tr('shot.takes.lastFrameAsFirst') }}</button>
+                  <button type="button" class="take-menu-item" role="menuitem" :title="tr('shot.takes.firstFrameReferenceTitle')" @click="closeMenu(); onUseFirstFrame(t.id)">↗ {{ tr('shot.takes.firstFrameAsReference') }}</button>
+                  <div class="take-menu-sep" />
+                  <button type="button" class="take-menu-item" role="menuitem" @click="closeMenu(); openReview(t)">{{ tr('shot.takes.reviewRecord') }}</button>
+                  <button type="button" class="take-menu-item" role="menuitem" @click="closeMenu(); openRevision(t)">{{ tr('shot.takes.startRevision') }}</button>
+                  <button v-if="sourceTakeFor(t)" type="button" class="take-menu-item" role="menuitem" @click="closeMenu(); compareWithSource(t)">{{ tr('shot.takes.compareWithSource') }}</button>
+                  <button v-if="aiEnabled" type="button" class="take-menu-item" role="menuitem" @click="closeMenu(); onAiDiagnose(t.id)">{{ tr('shot.takes.aiDiagnosis') }}</button>
+                </div>
+              </div>
+            </div>
           </div>
 
           <!-- failure tags, collapsible -->
@@ -816,7 +843,7 @@ onUnmounted(() => {
 .import-take-bar button { flex: none; }
 .import-take-bar .import-error { color: var(--bad); }
 .takes { grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); }
-.take { overflow: hidden; transition: border-color 0.15s, box-shadow 0.15s; }
+.take { overflow: visible; transition: border-color 0.15s, box-shadow 0.15s; }
 .evidence-actions { margin: 8px 0; }
 .evidence-sheet { display: grid; gap: 5px; margin: 8px 0; }
 .evidence-sheet img { width: 100%; border-radius: 6px; border: 1px solid var(--line); background: var(--inset); }
@@ -824,7 +851,7 @@ onUnmounted(() => {
 .take.focused { border-color: var(--accent); }
 .take.rejected { opacity: 0.55; }
 .take.rejected:hover { opacity: 0.85; }
-.take-cover { position: relative; height: 132px; background: var(--inset); display: flex; align-items: center; justify-content: center; cursor: pointer; overflow: hidden; }
+.take-cover { position: relative; height: 132px; background: var(--inset); border-radius: calc(var(--radius) - 1px) calc(var(--radius) - 1px) 0 0; display: flex; align-items: center; justify-content: center; cursor: pointer; overflow: hidden; }
 .take-cover img { width: 100%; height: 100%; object-fit: cover; transition: transform 0.25s; }
 .take-cover:hover img { transform: scale(1.03); }
 .status-badge { position: absolute; top: 6px; left: 6px; background: rgba(0, 0, 0, 0.55); backdrop-filter: blur(2px); }
@@ -839,8 +866,25 @@ onUnmounted(() => {
 .star:hover { transform: scale(1.2); }
 .star.on { color: var(--accent); }
 .wrap { flex-wrap: wrap; }
-.take-tools { gap: 4px; }
-.slot-a { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); font-weight: 700; }
+.take-actions-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.take-right-tools { gap: 4px; flex: none; }
+.slot-btn { min-width: 28px; padding: 4px 7px; font-weight: 650; }
+.take-menu-wrap { position: relative; }
+.take-menu-btn { padding: 4px 8px; border: 1px solid var(--line); background: var(--bg-2); color: var(--text-2); letter-spacing: 1px; }
+.take-menu-btn:hover, .take-menu-btn.open { border-color: var(--line-2); background: var(--bg-subtle); color: var(--text); }
+.take-menu {
+  position: absolute; right: 0; top: calc(100% + 4px); z-index: 25; min-width: 176px;
+  padding: 5px; border: 1px solid var(--line-2); border-radius: var(--radius-sm);
+  background: var(--bg-2); box-shadow: var(--shadow-2);
+  display: flex; flex-direction: column; gap: 1px;
+}
+.take-menu-item {
+  width: 100%; text-align: left; padding: 6px 9px; border: 0; border-radius: 6px;
+  background: transparent; color: var(--text); font-size: 12px; font-weight: 500;
+}
+.take-menu-item:hover { background: var(--bg-subtle); }
+.take-menu-sep { height: 1px; background: var(--line); margin: 4px 0; }
+.slot-a { border-color: var(--accent); color: var(--accent-text); background: var(--accent-soft); font-weight: 700; }
 .slot-b { border-color: var(--info); color: var(--info); background: var(--info-soft); font-weight: 700; }
 .tag-area { border-top: 1px dashed var(--line); padding-top: 6px; }
 .tag-head { cursor: pointer; user-select: none; gap: 6px; }

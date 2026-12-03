@@ -14,6 +14,7 @@ export const zh = {
   nav: {
     story: '故事', shots: '镜头', assets: '资产', timeline: '时间线', projects: '项目', settings: '设置',
     oneClick: '一键制作', prepare: '创作准备', professional: '专业制作',
+    workspace: '工作台', create: '前期创作', produce: '拍摄与成片', system: '系统',
     storyBeats: '故事与节拍', storyBeatsDesc: '整理剧情、结构和Beat',
     storyboard: 'Storyboard', storyboardDesc: '可选的视觉分镜规划',
     assetLibrary: '素材库', assetLibraryDesc: '管理角色、场景和参考素材',
@@ -39,6 +40,11 @@ export const zh = {
     loading: '加载中…',
     empty: '空',
     unconfigured: '未配置',
+    more: '更多',
+    moreSettings: '更多参数',
+    overview: '概览',
+    rawData: '原始数据',
+    noDetails: '暂无已记录细节',
   },
   palette: {
     open: '打开指令面板', placeholder: '搜索页面、镜头，或输入指令…', navigation: '跳转', actions: '操作', shots: '镜头', studio: '画布节点',
@@ -354,6 +360,7 @@ export const en: typeof zh = {
   nav: {
     story: 'Story', shots: 'Shots', assets: 'Assets', timeline: 'Timeline', projects: 'Projects', settings: 'Settings',
     oneClick: 'One-click Production', prepare: 'Create', professional: 'Professional',
+    workspace: 'Workspace', create: 'Pre-production', produce: 'Production', system: 'System',
     storyBeats: 'Story & Beats', storyBeatsDesc: 'Shape the plot, structure, and beats',
     storyboard: 'Storyboard', storyboardDesc: 'Optional visual planning',
     assetLibrary: 'Asset Library', assetLibraryDesc: 'Characters, scenes, and references',
@@ -379,6 +386,11 @@ export const en: typeof zh = {
     loading: 'Loading…',
     empty: 'Empty',
     unconfigured: 'Unconfigured',
+    more: 'More',
+    moreSettings: 'More settings',
+    overview: 'Overview',
+    rawData: 'Raw data',
+    noDetails: 'No recorded details yet',
   },
   palette: {
     open: 'Open command palette', placeholder: 'Search pages, shots, or type a command…', navigation: 'Go to', actions: 'Actions', shots: 'Shots', studio: 'Canvas nodes',
@@ -694,6 +706,7 @@ export const ja: typeof zh = {
   nav: {
     story: 'ストーリー', shots: 'Shot', assets: 'アセット', timeline: 'タイムライン', projects: 'プロジェクト', settings: '設定',
     oneClick: 'ワンクリック制作', prepare: '制作準備', professional: 'プロ制作',
+    workspace: 'ワークスペース', create: 'プリプロ', produce: '制作・編集', system: 'システム',
     storyBeats: 'ストーリーと Beats', storyBeatsDesc: '物語、構成、Beat を整理',
     storyboard: 'Storyboard', storyboardDesc: '任意のビジュアル絵コンテ',
     assetLibrary: 'アセットライブラリ', assetLibraryDesc: 'キャラクター、シーン、参考素材を管理',
@@ -708,6 +721,7 @@ export const ja: typeof zh = {
     renderQueue: 'レンダーキュー', cancel: 'キャンセル', confirm: '確認', delete: '削除', create: '作成', save: '保存',
     close: '閉じる', add: '追加', remove: '取り除く', loading: '読み込み中…', empty: '空', unconfigured: '未設定',
     edit: '編集', irreversible: '元に戻せません。',
+    more: 'その他', moreSettings: '詳細設定', overview: '概要', rawData: '生データ', noDetails: '記録された詳細はありません',
   },
   palette: {
     open: 'コマンドパレットを開く', placeholder: 'ページ、Shot、コマンドを検索…', navigation: '移動', actions: '操作', shots: 'Shot', studio: 'キャンバスノード',

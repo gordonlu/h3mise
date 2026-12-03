@@ -84,7 +84,11 @@ onMounted(refresh);
 </template>
 
 <style scoped>
-.welcome-page { display: flex; flex-direction: column; gap: 24px; }
+.welcome-page {
+  display: flex; flex-direction: column; gap: 24px;
+  background-image: radial-gradient(circle, var(--line) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
 .welcome-page h1 { margin: 12px 0; }
 .welcome-page h2 { font-size: 18px; margin: 0; }
 .welcome-page p { line-height: 1.8; margin: 0; }

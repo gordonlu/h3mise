@@ -473,9 +473,25 @@ export function buildRoutes(services: AppServices): App {
     const ctx = p(c);
     const shots = shotsMod.listShots(ctx);
     const out = shots.map((s) => {
-      const selected = ctx.db.get<{ id: string }>("SELECT id FROM takes WHERE shot_id = ? AND status = 'selected' ORDER BY created_at DESC LIMIT 1", [s.id]);
-      // Hover preview source: selected take, else the newest non-rejected take.
-      const preview = selected ?? ctx.db.get<{ id: string }>("SELECT id FROM takes WHERE shot_id = ? AND status != 'rejected' ORDER BY created_at DESC LIMIT 1", [s.id]);
+      const selected = ctx.db.get<{ id: string; poster_path: string | null }>(
+        "SELECT id, poster_path FROM takes WHERE shot_id = ? AND status = 'selected' ORDER BY created_at DESC LIMIT 1",
+        [s.id],
+      );
+      // Cover & hover preview source: selected take, else the newest non-rejected take (matching Studio Canvas).
+      const preview = selected ?? ctx.db.get<{ id: string; poster_path: string | null }>(
+        "SELECT id, poster_path FROM takes WHERE shot_id = ? AND status != 'rejected' ORDER BY created_at DESC LIMIT 1",
+        [s.id],
+      );
+      const boundCoverAsset = preview?.poster_path
+        ? null
+        : ctx.db.get<{ asset_id: string }>(
+            `SELECT b.asset_id FROM reference_bindings b
+             JOIN media_assets m ON m.id = b.asset_id
+             WHERE b.shot_id = ? AND m.kind = 'image'
+             ORDER BY CASE WHEN b.roles_json LIKE '%"first_frame"%' THEN 0 ELSE 1 END, b.created_at ASC
+             LIMIT 1`,
+            [s.id],
+          );
       const takeCount = ctx.db.get<{ n: number }>('SELECT COUNT(*) as n FROM takes WHERE shot_id = ?', [s.id])!.n;
       const activeJobs = ctx.db.get<{ n: number }>(
         "SELECT COUNT(*) as n FROM render_jobs WHERE shot_id = ? AND status IN ('LOCAL_QUEUED','UPLOADING','SUBMITTING','QUEUED','RUNNING','DOWNLOADING')",
@@ -497,9 +513,8 @@ export function buildRoutes(services: AppServices): App {
         activeJobs,
         missing,
         risk,
-        cover: selected
-          ? (ctx.db.get<{ poster_path: string | null }>('SELECT poster_path FROM takes WHERE id = ?', [selected.id])?.poster_path ?? null)
-          : null,
+        cover: preview?.poster_path ?? null,
+        coverAssetId: boundCoverAsset?.asset_id ?? null,
       };
     });
     return c.json(out);

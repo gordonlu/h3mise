@@ -60,11 +60,10 @@ const aria = computed(() => `${t(`studio.node.${props.node.kind}`)} ${props.node
     :aria-label="aria"
     tabindex="0"
   >
-    <span class="hf-bar" />
     <header class="hf-head">
       <span class="hf-icon" aria-hidden="true"><NodeIcon :name="props.icon" /></span>
       <span class="hf-title" :title="props.node.title">{{ props.node.title }}</span>
-      <span class="hf-badges">
+      <span v-if="props.node.badges.length" class="hf-badges">
         <span
           v-for="badge in props.node.badges"
           :key="badge.kind"
@@ -74,18 +73,19 @@ const aria = computed(() => `${t(`studio.node.${props.node.kind}`)} ${props.node
       </span>
     </header>
 
-    <div class="hf-main">
+    <div v-if="$slots.default" class="hf-body"><slot /></div>
+
+    <div v-if="inPorts.length || outPorts.length" class="hf-ports">
       <div class="hf-col hf-in">
-        <div v-for="port in inPorts" :key="port.id" class="hf-port" :class="`p-${port.type}`">
+        <div v-for="port in inPorts" :key="port.id" class="hf-port hf-in" :class="`p-${port.type}`">
           <PortHandle :port="port" />
           <span class="hf-port-label">{{ portLabel(port) }}</span>
         </div>
       </div>
-      <div class="hf-body"><slot /></div>
       <div class="hf-col hf-out">
         <div v-for="port in outPorts" :key="port.id" class="hf-port hf-out" :class="`p-${port.type}`">
-          <PortHandle :port="port" />
           <span class="hf-port-label">{{ portLabel(port) }}</span>
+          <PortHandle :port="port" />
         </div>
       </div>
     </div>

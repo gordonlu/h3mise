@@ -21,11 +21,20 @@ interface StoredDockState {
   bottomTab: BottomDockTab;
   leftOpen: boolean;
   inspectorOpen: boolean;
+  inspectorWidth: number;
   bottomOpen: boolean;
   megapixels: StudioMegapixels;
 }
 
 const KEY = 'h3mise-studio-docks';
+export const INSPECTOR_DEFAULT_WIDTH = 420;
+export const INSPECTOR_MIN_WIDTH = 340;
+export const INSPECTOR_MAX_WIDTH = 720;
+
+export function clampInspectorWidth(value: number): number {
+  if (!Number.isFinite(value)) return INSPECTOR_DEFAULT_WIDTH;
+  return Math.max(INSPECTOR_MIN_WIDTH, Math.min(INSPECTOR_MAX_WIDTH, Math.round(value)));
+}
 
 const LEFT_TABS: LeftDockTab[] = ['nodes', 'assets', 'outline'];
 const BOTTOM_TABS: BottomDockTab[] = ['timeline', 'queue', 'problems', 'ai', 'log'];
@@ -52,6 +61,7 @@ function stored(): Partial<StoredDockState> {
       bottomTab: isBottomDockTab(parsed.bottomTab) ? parsed.bottomTab : undefined,
       leftOpen: typeof parsed.leftOpen === 'boolean' ? parsed.leftOpen : undefined,
       inspectorOpen: typeof parsed.inspectorOpen === 'boolean' ? parsed.inspectorOpen : undefined,
+      inspectorWidth: typeof parsed.inspectorWidth === 'number' ? clampInspectorWidth(parsed.inspectorWidth) : undefined,
       bottomOpen: typeof parsed.bottomOpen === 'boolean' ? parsed.bottomOpen : undefined,
       megapixels: isMegapixels(parsed.megapixels) ? parsed.megapixels : undefined,
     };
@@ -66,6 +76,7 @@ export const useStudioUiStore = defineStore('studioUi', () => {
   const bottomTab = ref<BottomDockTab>(saved.bottomTab ?? 'timeline');
   const leftOpen = ref(saved.leftOpen ?? true);
   const inspectorOpen = ref(saved.inspectorOpen ?? true);
+  const inspectorWidth = ref(saved.inspectorWidth ?? INSPECTOR_DEFAULT_WIDTH);
   const bottomOpen = ref(saved.bottomOpen ?? false);
   const megapixels = ref<StudioMegapixels>(saved.megapixels ?? 0.6);
   const sectionRequest = ref<InspectorSectionRequest | null>(null);
@@ -93,19 +104,24 @@ export const useStudioUiStore = defineStore('studioUi', () => {
     bottomOpen.value = !bottomOpen.value;
   }
 
+  function setInspectorWidth(width: number): void {
+    inspectorWidth.value = clampInspectorWidth(width);
+  }
+
   /** Ask the shot inspector to scroll to a workflow section (takes / refs…). */
   function requestSection(section: string): void {
     if (!section) return;
     sectionRequest.value = { section, nonce: ++sectionNonce };
   }
 
-  watch([leftTab, bottomTab, leftOpen, inspectorOpen, bottomOpen, megapixels], () => {
+  watch([leftTab, bottomTab, leftOpen, inspectorOpen, inspectorWidth, bottomOpen, megapixels], () => {
     try {
       const state: StoredDockState = {
         leftTab: leftTab.value,
         bottomTab: bottomTab.value,
         leftOpen: leftOpen.value,
         inspectorOpen: inspectorOpen.value,
+        inspectorWidth: inspectorWidth.value,
         bottomOpen: bottomOpen.value,
         megapixels: megapixels.value,
       };
@@ -120,6 +136,7 @@ export const useStudioUiStore = defineStore('studioUi', () => {
     bottomTab,
     leftOpen,
     inspectorOpen,
+    inspectorWidth,
     bottomOpen,
     megapixels,
     sectionRequest,
@@ -127,6 +144,7 @@ export const useStudioUiStore = defineStore('studioUi', () => {
     openBottom,
     toggleLeft,
     toggleInspector,
+    setInspectorWidth,
     toggleBottom,
     requestSection,
   };

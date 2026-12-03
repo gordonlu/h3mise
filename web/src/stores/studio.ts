@@ -217,7 +217,7 @@ export const useStudioStore = defineStore('studio', () => {
       kind === 'cast' || kind === 'binding' ||
       kinds.get(source) === 'entity' || kinds.get(target) === 'entity' ||
       kinds.get(source) === 'character_state' || kinds.get(target) === 'character_state';
-    return (graph.value?.edges ?? [])
+    const edges = (graph.value?.edges ?? [])
       // Character/cast relationships stay visible; generic media bindings are
       // focusOnly until an endpoint is selected (design §7.5 — avoids spaghetti).
       .filter((edge) => !hiddenNodeIds.value.has(edge.source) && !hiddenNodeIds.value.has(edge.target))
@@ -231,6 +231,15 @@ export const useStudioStore = defineStore('studio', () => {
         targetHandle: edge.targetPort,
         data: { edge },
       }));
+    // Paint active endpoint edges after resting wires (staying below node cards).
+    if (selection.value.length > 0) {
+      edges.sort((a, b) => {
+        const aRel = selection.value.includes(a.source) || selection.value.includes(a.target) ? 1 : 0;
+        const bRel = selection.value.includes(b.source) || selection.value.includes(b.target) ? 1 : 0;
+        return aRel - bRel;
+      });
+    }
+    return edges;
   });
 
   const nodeById = computed<Map<CanvasNodeId, CanvasNode>>(

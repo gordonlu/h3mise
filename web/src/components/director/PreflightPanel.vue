@@ -191,7 +191,7 @@ function modeLabel(mode: string): string {
 .render-btn { width: 100%; margin-top: 4px; white-space: normal; }
 .cost-preview { min-width: 0; overflow: hidden; border-style: dashed; }
 .cost-row { min-width: 0; gap: 6px; }
-.provider-badge { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.provider-badge { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
 .take-count { white-space: nowrap; }
 .pending-check { padding: 12px; }
 .pending-check p { margin: 4px 0 0; color: var(--text-2); font-size: 12px; }

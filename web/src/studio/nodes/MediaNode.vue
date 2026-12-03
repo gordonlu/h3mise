@@ -12,7 +12,6 @@ const props = defineProps<NodeProps<{ node: CanvasNode }>>();
 const { node, selected, lod } = useNodeChrome(props);
 const router = useRouter();
 const data = computed(() => node.value.data as MediaNodeData);
-const kindLabel = computed(() => t(`studio.kind.${data.value.mediaKind}`));
 const thumb = computed(() => (data.value.mediaKind === 'audio' ? null : mediaUrl(node.value.domainId)));
 
 function openBreakdown(): void {
@@ -22,11 +21,10 @@ function openBreakdown(): void {
 
 <template>
   <BaseNode :node="node" :selected="selected" :lod="lod" icon="media" status="">
-    <img v-if="thumb" class="hf-thumb-sm" :src="thumb" loading="lazy" decoding="async" :alt="node.title" />
-    <div v-else class="hf-thumb-sm hf-audio" />
-    <div class="hf-chips">
-      <span class="hf-chip">{{ kindLabel }}</span>
-      <span v-if="data.durationSeconds" class="hf-chip">{{ t('studio.media.duration', { n: Math.round(data.durationSeconds) }) }}</span>
+    <img v-if="thumb" class="hf-thumb-media" :src="thumb" loading="lazy" decoding="async" :alt="node.title" />
+    <div v-else class="hf-thumb-media hf-audio" />
+    <div v-if="data.mediaKind !== 'image' && (data.durationSeconds ?? 0) > 0" class="hf-chips">
+      <span class="hf-chip num">{{ t('studio.media.duration', { n: Math.round(data.durationSeconds!) }) }}</span>
     </div>
     <template v-if="data.mediaKind === 'video'" #foot>
       <button class="hf-action nodrag nopan" @click.stop="openBreakdown" @mousedown.stop>{{ t('studio.breakdown.open') }}</button>

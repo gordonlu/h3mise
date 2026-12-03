@@ -62,7 +62,7 @@ function widthOf(b: TemporalBeat): number {
     <div v-if="!beats.length" class="muted">{{ tr('shot.temporalBeats.empty') }}</div>
     <template v-else>
       <div class="beats-strip">
-        <div v-for="b in beats" :key="b.id" class="beat-seg" :style="{ width: widthOf(b) + '%' }">
+        <div v-for="b in beats" :key="b.id" class="beat-seg" :style="{ width: widthOf(b) + '%' }" :title="b.label">
           <span>{{ b.label }}</span>
         </div>
       </div>
@@ -91,7 +91,8 @@ function widthOf(b: TemporalBeat): number {
 .beats-title { font-size: 12.5px; font-weight: 700; }
 .beats-hint { margin: 0; font-size: 11.5px; line-height: 1.5; }
 .beats-strip { display: flex; gap: 2px; background: var(--inset); border-radius: 6px; padding: 4px; height: 26px; }
-.beat-seg { display: flex; align-items: center; justify-content: center; overflow: hidden; background: var(--accent-soft); border: 1px solid var(--accent-line); color: var(--accent-text); font-size: 10.5px; font-weight: 700; border-radius: 4px; white-space: nowrap; }
+.beat-seg { display: flex; align-items: center; justify-content: center; padding: 0 4px; overflow: hidden; background: var(--accent-soft); border: 1px solid var(--accent-line); color: var(--accent-text); font-size: 10.5px; font-weight: 700; border-radius: 4px; white-space: nowrap; }
+.beat-seg span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .beats-rows { display: grid; gap: 4px; }
 .beat-row { display: grid; grid-template-columns: minmax(0, 1fr) auto 64px auto 24px; gap: 6px; align-items: center; }
 .beat-name { min-width: 0; }

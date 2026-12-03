@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
-import { get, post, del, fileUrl, takeVideoUrl } from '../api/client';
+import { get, post, del, fileUrl, mediaUrl, takeVideoUrl } from '../api/client';
 import { useProjectStore } from '../stores/project';
 import { useToastStore } from '../stores/toast';
 import { useRenderStore } from '../stores/render';
@@ -23,6 +23,7 @@ interface ShotCard extends Shot {
   missing: string[];
   risk: 'LOW' | 'MEDIUM' | 'HIGH' | null;
   cover: string | null;
+  coverAssetId?: string | null;
 }
 
 const project = useProjectStore();
@@ -98,6 +99,17 @@ function nextAction(shot: ShotCard): string {
   if (status === 'done') return t('pages.shots.viewFilm');
   if (shot.missing?.length) return t('pages.shots.completeAssets');
   return status === 'ready' ? t('pages.shots.startGenerating') : t('pages.shots.continueDesign');
+}
+
+function coverUrl(shot: ShotCard): string | null {
+  if (shot.cover) return fileUrl(shot.cover);
+  if (shot.coverAssetId) return mediaUrl(shot.coverAssetId);
+  return null;
+}
+
+function formatDuration(seconds: number): string {
+  const rounded = Math.round(seconds * 10) / 10;
+  return Number.isInteger(rounded) ? `${rounded}s` : `${rounded.toFixed(1)}s`;
 }
 
 function entityName(id: string | null): string {
@@ -423,8 +435,8 @@ onMounted(load);
         @mouseenter="hoveredId = s.id"
         @mouseleave="hoveredId = null"
       >
-        <div class="cover" :class="{ 'no-cover': !s.cover }">
-          <img v-if="s.cover" :src="fileUrl(s.cover)" :alt="s.title" />
+        <div class="cover" :class="{ 'no-cover': !coverUrl(s) }">
+          <img v-if="coverUrl(s)" :src="coverUrl(s)!" :alt="s.title" loading="lazy" />
           <video
             v-if="hoveredId === s.id && s.previewTakeId"
             class="cover-preview"
@@ -434,9 +446,9 @@ onMounted(load);
             autoplay
             playsinline
           />
-          <span v-if="!s.cover && hoveredId !== s.id" class="cover-idx">SHOT<br />{{ String(i + 1).padStart(2, '0') }}</span>
+          <span v-if="!coverUrl(s) && hoveredId !== s.id" class="cover-idx">SHOT<br />{{ String(i + 1).padStart(2, '0') }}</span>
           <span v-if="hoveredId === s.id && s.previewTakeId" class="preview-chip">{{ t('pages.shots.preview') }}</span>
-          <span class="cover-duration">{{ s.durationSeconds }}s</span>
+          <span class="cover-duration">{{ formatDuration(s.durationSeconds) }}</span>
         </div>
         <div class="card-body">
           <div class="card-heading">
@@ -500,6 +512,13 @@ h1 { font-size: 28px; line-height: 1.15; margin: 0; font-weight: 700; letter-spa
 .mode-field select { width: 220px; }
 .board-layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 20px; align-items: start; margin-top: 18px; }
 .board { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+@media (max-width: 1280px) {
+  .board { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 1080px) {
+  .board-layout { grid-template-columns: minmax(0, 1fr); }
+  .copilot-col { position: static; }
+}
 .copilot-col { position: sticky; top: 14px; }
 .empty-panel { display: grid; }
 .empty-ai { margin: 0 22px 22px; padding: 14px 16px; display: grid; gap: 8px; border: 1px dashed var(--accent-line); border-radius: 10px; background: var(--accent-soft); }
@@ -507,9 +526,9 @@ h1 { font-size: 28px; line-height: 1.15; margin: 0; font-weight: 700; letter-spa
 .empty-ai p { margin: 0; font-size: 12px; line-height: 1.6; }
 .empty-ai .primary, .empty-ai .sm { justify-self: start; }
 .shot-delete { margin-left: 2px; padding: 3px 6px; font-size: 12px; letter-spacing: 1px; flex: none; }
-.card { display: block; text-decoration: none; color: inherit; position: relative; overflow: hidden; box-shadow: none; transition: border-color 0.15s, transform 0.15s, box-shadow 0.15s; }
-.card:hover { border-color: var(--line-3); transform: translateY(-3px); box-shadow: var(--shadow-2); text-decoration: none; }
-.cover { position: relative; aspect-ratio: 16 / 9; min-height: 220px; background: linear-gradient(140deg, var(--bg-muted) 0%, var(--bg-subtle) 55%, var(--accent-soft) 140%); display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.card { display: block; text-decoration: none; color: inherit; position: relative; overflow: hidden; box-shadow: var(--shadow-1); transition: border-color 0.14s ease, box-shadow 0.14s ease; }
+.card:hover { border-color: var(--line-3); box-shadow: var(--shadow-2); text-decoration: none; }
+.cover { position: relative; aspect-ratio: 16 / 9; min-height: 200px; background: var(--bg-subtle); border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: center; overflow: hidden; }
 .cover.no-cover .cover-idx { color: var(--text-3); }
 .cover img { width: 100%; height: 100%; object-fit: cover; }
 .cover-preview { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }

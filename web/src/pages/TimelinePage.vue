@@ -337,9 +337,11 @@ onUnmounted(() => {
             <span class="strip-idx mono">{{ String(i + 1).padStart(2, '0') }}</span>
             <span class="strip-dur mono">{{ clipDuration(c).toFixed(1) }}s</span>
           </div>
-          <div v-if="transitionForClip(c) && incomingOverlap(c) > 0" class="strip-trans" :title="`${c.transition} · ${incomingOverlap(c).toFixed(1)}s`">◧</div>
+          <div v-if="(transitionForClip(c) && incomingOverlap(c) > 0) || cctvByShot.has(c.shotId)" class="strip-top-left">
+            <span v-if="transitionForClip(c) && incomingOverlap(c) > 0" class="strip-trans" :title="`${c.transition} · ${incomingOverlap(c).toFixed(1)}s`">◧</span>
+            <span v-if="cctvByShot.has(c.shotId)" class="strip-cctv" :title="cctvByShot.get(c.shotId)?.cameraLabel">{{ cctvByShot.get(c.shotId)?.cameraLabel }} · {{ t('shot.production.cctv.postOverlay') }}</span>
+          </div>
           <div v-if="c.look !== 'none'" class="strip-look" :title="lookLabel(c.look)">{{ lookLabel(c.look) }}</div>
-          <div v-if="cctvByShot.has(c.shotId)" class="strip-cctv" :title="cctvByShot.get(c.shotId)?.cameraLabel">{{ cctvByShot.get(c.shotId)?.cameraLabel }} · {{ t('shot.production.cctv.postOverlay') }}</div>
           <button
             type="button"
             class="strip-edit"
@@ -539,12 +541,13 @@ h1 { font-size: 28px; line-height: 1.15; margin: 0; font-weight: 700; letter-spa
 .strip-poster { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .strip-shade { position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0,0,0,0.05) 40%, rgba(0,0,0,0.55)); }
 .strip-meta { position: absolute; left: 6px; right: 6px; bottom: 5px; display: flex; justify-content: space-between; color: #fff; font-size: 10.5px; text-shadow: 0 1px 3px rgba(0,0,0,0.7); }
-.strip-trans { position: absolute; top: 5px; left: 5px; color: #fff; font-size: 11px; text-shadow: 0 1px 3px rgba(0,0,0,0.7); }
-.strip-look { position: absolute; left: 5px; bottom: 22px; max-width: calc(100% - 12px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 5px; border-radius: 999px; background: rgba(25,22,20,.62); color: rgba(255,255,255,.92); font-size: 9.5px; text-shadow: 0 1px 3px rgba(0,0,0,.7); }
-.strip-cctv { position: absolute; right: 5px; top: 5px; max-width: calc(100% - 12px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 5px; border-radius: 999px; background: rgba(18,48,32,.82); color: #d8ffcf; font: 9px var(--mono); }
-.strip-edit { position: absolute; top: 7px; right: 7px; display: inline-flex; align-items: center; gap: 4px; padding: 4px 7px; border: 1px solid rgba(255,255,255,.38); border-radius: 999px; background: rgba(25,22,20,.62); color: rgba(255,255,255,.92); box-shadow: 0 2px 8px rgba(0,0,0,.18); backdrop-filter: blur(6px); font-size: 10.5px; font-weight: 600; line-height: 1; white-space: nowrap; }
-.strip-edit:hover, .strip-edit:focus-visible { background: rgba(25,22,20,.88); border-color: rgba(255,255,255,.72); transform: translateY(-1px); }
-.strip-edit.current { background: var(--accent); border-color: var(--accent); color: #fff; box-shadow: 0 3px 10px rgba(209,89,45,.3); }
+.strip-top-left { position: absolute; top: 6px; left: 6px; right: 64px; display: flex; align-items: center; gap: 4px; pointer-events: none; overflow: hidden; }
+.strip-trans { color: #fff; font-size: 11px; text-shadow: 0 1px 3px rgba(0,0,0,0.7); flex: none; }
+.strip-look { position: absolute; left: 5px; bottom: 22px; max-width: calc(100% - 12px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 6px; border-radius: 999px; background: rgba(25,22,20,.65); color: rgba(255,255,255,.92); font-size: 9.5px; text-shadow: 0 1px 3px rgba(0,0,0,.7); }
+.strip-cctv { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 6px; border-radius: 999px; background: rgba(18,48,32,.84); color: #d8ffcf; font: 9px/1.3 var(--mono); }
+.strip-edit { position: absolute; top: 6px; right: 6px; display: inline-flex; align-items: center; gap: 4px; padding: 4px 7px; border: 1px solid rgba(255,255,255,.35); border-radius: 999px; background: rgba(25,22,20,.66); color: rgba(255,255,255,.92); backdrop-filter: blur(6px); font-size: 10.5px; font-weight: 600; line-height: 1; white-space: nowrap; }
+.strip-edit:hover, .strip-edit:focus-visible { background: rgba(25,22,20,.88); border-color: rgba(255,255,255,.72); }
+.strip-edit.current { background: var(--accent); border-color: var(--accent); color: #fff; }
 .strip-end { align-self: center; padding-left: 8px; }
 .trim-panel { border-color: var(--accent); }
 .trim-body { display: grid; grid-template-columns: 1.4fr 1fr; gap: 16px; }

@@ -34,7 +34,7 @@ function recoverySuggestion(suggestion: NonNullable<RenderJob['failureAdvice']>[
       </div>
       <div class="job-meta muted">
         <button class="shot-link" @click="emit('open-shot', job)">{{ job.projectTitle || job.projectId }} · {{ job.shotTitle || job.shotId }}</button>
-        <span class="badge no-dot mode-badge">{{ H3_MODE_LABEL[job.requestSnapshot?.mode ?? 't2va'] }}</span>
+        <span class="badge no-dot mode-badge" :title="H3_MODE_LABEL[job.requestSnapshot?.mode ?? 't2va']">{{ H3_MODE_LABEL[job.requestSnapshot?.mode ?? 't2va'] }}</span>
         <span v-if="job.status !== 'LOCAL_QUEUED'" class="badge no-dot elapsed">{{ isActive(job) ? t('queue.elapsedRunning') : t('queue.elapsedTook') }} {{ elapsedText(job, now) }}</span>
         <span v-if="costText(job)" class="cost-text">{{ costText(job) }}</span>
       </div>
@@ -69,7 +69,7 @@ function recoverySuggestion(suggestion: NonNullable<RenderJob['failureAdvice']>[
 .job-id { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .job-meta { min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .shot-link { min-width: 0; max-width: 100%; padding: 3px 8px; border-radius: 999px; font-size: 11px; color: var(--info); background: var(--info-soft); border-color: color-mix(in srgb, var(--info) 36%, transparent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mode-badge { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.mode-badge { display: inline-block; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
 .cost-text { margin-left: auto; white-space: nowrap; }
 .task-ref { min-width: 0; display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: center; gap: 8px; padding: 7px 9px; border-radius: 6px; background: var(--bg-subtle); color: var(--text-3); font-size: 11px; }
 .task-ref code { min-width: 0; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }

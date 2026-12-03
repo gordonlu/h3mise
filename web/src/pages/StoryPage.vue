@@ -485,7 +485,10 @@ onMounted(async () => {
               <div class="row beat-head">
                 <span class="mono muted beat-idx">{{ String(i + 1).padStart(2, '0') }}</span>
                 <input :value="beatValue(b).title" :disabled="aiBusy" class="beat-title" :placeholder="t('workflow.story.beatTitle')" @input="setBeatDraft(b.id, { title: ($event.target as HTMLInputElement).value })" />
-                <input :value="beatValue(b).durationSeconds" :disabled="aiBusy" type="number" min="1" max="15" class="beat-dur" :title="t('workflow.story.beatDurationSeconds')" @input="setBeatDraft(b.id, { durationSeconds: Math.min(15, Number(($event.target as HTMLInputElement).value) || 12) })" />
+                <span class="beat-dur-wrap" :title="t('workflow.story.beatDurationSeconds')">
+                  <input :value="beatValue(b).durationSeconds" :disabled="aiBusy" type="number" min="1" max="15" class="beat-dur" @input="setBeatDraft(b.id, { durationSeconds: Math.min(15, Number(($event.target as HTMLInputElement).value) || 12) })" />
+                  <span>s</span>
+                </span>
                 <button v-if="beatDirty(b.id)" class="sm primary" @click="saveBeatDraft(b.id)">{{ t('common.save') }}</button>
                 <select :value="beatValue(b).category" :disabled="aiBusy" @change="setBeatDraft(b.id, { category: ($event.target as HTMLSelectElement).value as never })">
                   <option v-for="c in CATEGORIES" :key="c" :value="c">{{ categoryLabel(c) }}</option>
@@ -498,14 +501,23 @@ onMounted(async () => {
               </div>
             </div>
             <textarea :value="b.summary" :disabled="aiBusy" rows="5" :placeholder="t('pages.story.beatSummary')" @change="updateBeat(b.id, { summary: ($event.target as HTMLTextAreaElement).value })"></textarea>
-            <div class="row wrap">
-              <input :value="b.location ?? ''" :disabled="aiBusy" :placeholder="t('pages.story.location')" class="small" @change="updateBeat(b.id, { location: ($event.target as HTMLInputElement).value })" />
-              <input :value="b.timeOfDay ?? ''" :disabled="aiBusy" :placeholder="t('pages.story.timeOfDay')" class="small" @change="updateBeat(b.id, { timeOfDay: ($event.target as HTMLInputElement).value })" />
-              <input :value="b.weather ?? ''" :disabled="aiBusy" :placeholder="t('pages.story.weather')" class="small" @change="updateBeat(b.id, { weather: ($event.target as HTMLInputElement).value })" />
+            <div class="beat-meta-grid">
+              <label class="beat-meta-field">
+                <span>{{ t('pages.story.location') }}</span>
+                <input :value="b.location ?? ''" :disabled="aiBusy" :placeholder="t('pages.story.location')" @change="updateBeat(b.id, { location: ($event.target as HTMLInputElement).value })" />
+              </label>
+              <label class="beat-meta-field">
+                <span>{{ t('pages.story.timeOfDay') }}</span>
+                <input :value="b.timeOfDay ?? ''" :disabled="aiBusy" :placeholder="t('pages.story.timeOfDay')" @change="updateBeat(b.id, { timeOfDay: ($event.target as HTMLInputElement).value })" />
+              </label>
+              <label class="beat-meta-field">
+                <span>{{ t('pages.story.weather') }}</span>
+                <input :value="b.weather ?? ''" :disabled="aiBusy" :placeholder="t('pages.story.weather')" @change="updateBeat(b.id, { weather: ($event.target as HTMLInputElement).value })" />
+              </label>
             </div>
             <div v-if="beatShots.get(b.id)?.length" class="row wrap beat-shots">
               <span class="muted">{{ t('pages.story.splitShots') }}：</span>
-              <router-link v-for="s in beatShots.get(b.id)" :key="s.id" :to="`/shots/${s.id}`" class="badge info no-dot shot-link">
+              <router-link v-for="s in beatShots.get(b.id)" :key="s.id" :to="`/shots/${s.id}`" class="badge info no-dot shot-link" :title="s.title || s.id">
                 {{ s.title || s.id }}
               </router-link>
             </div>
@@ -534,16 +546,20 @@ h1 { font-size: 28px; line-height: 1.15; margin: 0; font-weight: 700; letter-spa
 @media (max-width: 1000px) { .story-grid,.skeleton-grid { grid-template-columns: 1fr; }.skeleton-search { align-items: stretch; flex-direction: column; }.count-field { width: 100%; } }
 .grid.two { grid-template-columns: 1fr 1fr; gap: 14px; }
 .beats-panel { align-self: start; }
-.beat-dur { width: 58px; }
-.plan-hint { font-size: 11px; margin-left: 6px; }
-.beat { padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
-.beat-head { flex-wrap: wrap; }
+.beat-dur-wrap { display: inline-flex; align-items: center; gap: 4px; color: var(--text-3); font-size: 12px; }
+.beat-dur { width: 64px; padding: 6px 8px; text-align: center; font-variant-numeric: tabular-nums; }
+.plan-hint { font-size: 11px; margin-left: 6px; font-variant-numeric: tabular-nums; }
+.beat { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; background: var(--bg-3); }
+.beat-head { flex-wrap: wrap; gap: 6px; }
 .beat-idx { font-size: 11px; }
-.beat-title { font-weight: 600; width: 200px; }
-.small { width: 120px; }
+.beat-title { font-weight: 600; flex: 1; min-width: 170px; }
+.beat-meta-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.beat-meta-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.beat-meta-field span { font-size: 10.5px; font-weight: 550; color: var(--text-3); }
+.beat-meta-field input { width: 100%; padding: 6px 9px; font-size: 12.5px; }
 .wrap { flex-wrap: wrap; }
 .beat-shots { border-top: 1px dashed var(--line); padding-top: 7px; gap: 5px; }
-.shot-link { text-decoration: none; }
+.shot-link { max-width: 240px; text-decoration: none; }
 .shot-link:hover { text-decoration: none; filter: brightness(1.05); }
 .propose-card { padding: 14px 16px; display: grid; gap: 10px; margin-bottom: 14px; border-color: var(--accent-line); }
 .propose-head { display: grid; gap: 2px; }

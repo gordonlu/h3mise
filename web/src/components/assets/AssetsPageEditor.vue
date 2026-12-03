@@ -38,8 +38,8 @@ const KINDS = ['character', 'scene', 'prop', 'vehicle', 'creature'];
 function kindLabel(kind: string): string {
   return ({ character: t('workflow.assets.character'), scene: t('workflow.assets.scene'), prop: t('workflow.assets.prop'), vehicle: t('workflow.assets.vehicle'), creature: t('workflow.assets.creature') } as Record<string, string>)[kind] ?? kind;
 }
-const KIND_COLOR: Record<string, string> = { character: '#5ab0ff', scene: '#4ec9a0', prop: '#e8a85a', vehicle: '#b48bf0', creature: '#e06c75' };
-
+const showCreateEntity = ref(false);
+const showCreateState = ref(false);
 const newEntity = ref({ kind: 'character', name: '', description: '', traits: '' });
 const newState = ref({ characterId: '', name: '', costume: '', hair: '', injury: '', heldItems: '' });
 const importPath = ref('');
@@ -136,6 +136,7 @@ async function load() {
 }
 
 async function createEntity() {
+  if (!newEntity.value.name.trim()) return;
   await post('/api/assets/entities', {
     kind: newEntity.value.kind,
     name: newEntity.value.name,
@@ -144,6 +145,7 @@ async function createEntity() {
   });
   toasts.push({ kind: 'ok', text: t('pages.assets.entity.created', { name: newEntity.value.name }) });
   newEntity.value = { kind: 'character', name: '', description: '', traits: '' };
+  showCreateEntity.value = false;
   await load();
 }
 
@@ -171,6 +173,7 @@ async function createState() {
   });
   toasts.push({ kind: 'ok', text: t('pages.assets.states.created', { name: newState.value.name }) });
   newState.value = { ...newState.value, name: '', costume: '', hair: '', injury: '', heldItems: '' };
+  showCreateState.value = false;
   await load();
 }
 
@@ -395,17 +398,11 @@ onMounted(load);
 
     <!-- Entities -->
     <section v-if="tab === 'entities'" class="library-section">
-      <div class="library-head">{{ t('workflow.assets.entities') }}</div>
+      <div class="library-head spread">
+        <span>{{ t('workflow.assets.entities') }}</span>
+        <button class="primary sm" @click="showCreateEntity = true">+ {{ t('workflow.assets.createEntity') }}</button>
+      </div>
       <div class="panel-body">
-        <form class="toolbar" @submit.prevent="createEntity">
-          <select v-model="newEntity.kind">
-            <option v-for="k in KINDS" :key="k" :value="k">{{ kindLabel(k) }}</option>
-          </select>
-          <input v-model="newEntity.name" :placeholder="t('workflow.assets.name')" @keyup.enter="createEntity" />
-          <input v-model="newEntity.description" :placeholder="t('workflow.assets.descriptionOptional')" class="grow" @keyup.enter="createEntity" />
-          <input v-model="newEntity.traits" :placeholder="t('workflow.assets.traitsOptionalKeyValueCommaSeparatedE')" class="grow traits-input" @keyup.enter="createEntity" />
-          <button class="primary" :disabled="!newEntity.name">{{ t('workflow.assets.createEntity') }}</button>
-        </form>
         <div class="kind-filter">
           <span class="filter-label">{{ t('workflow.assets.filter') }}</span>
           <span class="tag" :class="{ active: !kindFilter }" @click="kindFilter = ''">{{ t('workflow.assets.all') }}</span>
@@ -413,12 +410,20 @@ onMounted(load);
             {{ kindLabel(k) }}
           </span>
         </div>
-        <EmptyState v-if="!entities.length" icon="❖" :title="t('workflow.assets.noEntitiesYet')" :desc="t('workflow.assets.createCharactersAndScenesFirstShotSubjects')" />
+        <EmptyState v-if="!entities.length" icon="❖" :title="t('workflow.assets.noEntitiesYet')" :desc="t('workflow.assets.createCharactersAndScenesFirstShotSubjects')">
+          <button class="primary sm" @click="showCreateEntity = true">+ {{ t('workflow.assets.createEntity') }}</button>
+        </EmptyState>
         <div v-else class="grid list">
           <article v-for="e in filteredEntities" :key="e.id" class="card visual-card">
-            <img v-if="entityImage(e)" class="linked-image" :src="mediaUrl(entityImage(e)!.id)" :alt="t('pages.assets.entity.primaryAlt', { name: e.name })" />
+            <div class="card-cover" :title="entityImage(e) ? t('pages.assets.entity.replacePrimary') : t('pages.assets.entity.uploadPrimary')" @click="chooseRelatedImage('entity', e.id)">
+              <img v-if="entityImage(e)" class="linked-image" :src="mediaUrl(entityImage(e)!.id)" :alt="t('pages.assets.entity.primaryAlt', { name: e.name })" loading="lazy" />
+              <div v-else class="card-cover-empty">
+                <span class="cover-empty-glyph">+</span>
+                <span>{{ t('pages.assets.entity.uploadPrimary') }}</span>
+              </div>
+              <span class="kind-badge cover-kind" :class="`kind-${e.kind}`">{{ kindLabel(e.kind) }}</span>
+            </div>
             <div class="card-top">
-              <span class="kind-badge" :style="{ color: KIND_COLOR[e.kind], background: `${KIND_COLOR[e.kind]}1a`, borderColor: `${KIND_COLOR[e.kind]}55` }">{{ kindLabel(e.kind) }}</span>
               <h3 class="card-name" :title="e.name">{{ e.name }}</h3>
               <div class="card-actions">
                 <button class="icon-btn" :title="t('common.edit')" @click="editing = { kind: 'entity', item: clone(e) }">✎</button>
@@ -438,28 +443,28 @@ onMounted(load);
 
     <!-- CharacterStates -->
     <section v-if="tab === 'states'" class="library-section">
-      <div class="library-head">{{ t('pages.assets.states.title') }} <span class="panel-note">{{ t('pages.assets.states.note') }}</span></div>
+      <div class="library-head spread">
+        <div>
+          <span>{{ t('pages.assets.states.title') }}</span>
+          <span class="panel-note">{{ t('pages.assets.states.note') }}</span>
+        </div>
+        <button class="primary sm" :disabled="!entities.some((e) => e.kind === 'character' || e.kind === 'creature')" @click="showCreateState = true">+ {{ t('pages.assets.states.create') }}</button>
+      </div>
       <div class="panel-body">
-        <form class="toolbar wrap-toolbar" @submit.prevent="createState">
-          <label class="field">
-            <span>{{ t('pages.assets.states.character') }}</span>
-            <select v-model="newState.characterId">
-              <option v-for="e in entities.filter((x) => x.kind === 'character' || x.kind === 'creature')" :key="e.id" :value="e.id">{{ e.name }}</option>
-            </select>
-          </label>
-          <label class="field"><span>{{ t('pages.assets.states.name') }}</span><input v-model="newState.name" :placeholder="t('pages.assets.states.namePlaceholder')" /></label>
-          <label class="field"><span>{{ t('pages.assets.states.costume') }}</span><input v-model="newState.costume" :placeholder="t('pages.assets.states.costumePlaceholder')" /></label>
-          <label class="field"><span>{{ t('pages.assets.states.hair') }}</span><input v-model="newState.hair" :placeholder="t('pages.assets.states.hairPlaceholder')" /></label>
-          <label class="field"><span>{{ t('pages.assets.states.injury') }}</span><input v-model="newState.injury" :placeholder="t('pages.assets.states.injuryPlaceholder')" /></label>
-          <label class="field"><span>{{ t('pages.assets.states.heldItems') }}</span><input v-model="newState.heldItems" :placeholder="t('pages.assets.states.heldItemsPlaceholder')" /></label>
-          <button class="primary" :disabled="!newState.name || !entities.some((e) => e.kind === 'character' || e.kind === 'creature')">{{ t('pages.assets.states.create') }}</button>
-        </form>
-        <EmptyState v-if="!states.length" icon="❑" :title="t('pages.assets.states.emptyTitle')" :desc="t('pages.assets.states.emptyDesc')" />
+        <EmptyState v-if="!states.length" icon="❑" :title="t('pages.assets.states.emptyTitle')" :desc="t('pages.assets.states.emptyDesc')">
+          <button class="primary sm" :disabled="!entities.some((e) => e.kind === 'character' || e.kind === 'creature')" @click="showCreateState = true">+ {{ t('pages.assets.states.create') }}</button>
+        </EmptyState>
         <div v-else class="grid list">
           <article v-for="st in states" :key="st.id" class="card visual-card">
-            <img v-if="stateImage(st).asset" class="linked-image" :src="mediaUrl(stateImage(st).asset!.id)" :alt="t('pages.assets.states.imageAlt', { name: st.name })" />
+            <div class="card-cover" :title="st.imageAssetId ? t('pages.assets.states.replaceImage') : t('pages.assets.states.uploadImage')" @click="chooseRelatedImage('state', st.id)">
+              <img v-if="stateImage(st).asset" class="linked-image" :src="mediaUrl(stateImage(st).asset!.id)" :alt="t('pages.assets.states.imageAlt', { name: st.name })" loading="lazy" />
+              <div v-else class="card-cover-empty">
+                <span class="cover-empty-glyph">+</span>
+                <span>{{ t('pages.assets.states.uploadImage') }}</span>
+              </div>
+              <span class="kind-badge info cover-kind">{{ entities.find((e) => e.id === st.characterId)?.name ?? st.characterId }}</span>
+            </div>
             <div class="card-top">
-              <span class="kind-badge info">{{ entities.find((e) => e.id === st.characterId)?.name ?? st.characterId }}</span>
               <h3 class="card-name" :title="st.name">{{ st.name }}</h3>
               <div class="card-actions">
                 <button class="icon-btn" :title="t('common.edit')" @click="editing = { kind: 'state', item: clone(st) }">✎</button>
@@ -584,6 +589,71 @@ onMounted(load);
       </div>
     </div>
 
+  <!-- Create Entity modal -->
+  <div v-if="showCreateEntity" class="modal-mask" @click.self="showCreateEntity = false">
+    <form class="modal panel" @submit.prevent="createEntity">
+      <div class="modal-head">
+        <span>{{ t('workflow.assets.createEntity') }}</span>
+        <span class="t-close" @click="showCreateEntity = false">✕</span>
+      </div>
+      <div class="modal-body">
+        <label class="field">
+          <span>{{ t('pages.assets.modal.type') }}</span>
+          <select v-model="newEntity.kind">
+            <option v-for="k in KINDS" :key="k" :value="k">{{ kindLabel(k) }}</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>{{ t('pages.assets.modal.name') }}</span>
+          <input v-model="newEntity.name" :placeholder="t('workflow.assets.name')" autofocus />
+        </label>
+        <label class="field">
+          <span>{{ t('pages.assets.modal.description') }}</span>
+          <textarea v-model="newEntity.description" rows="3" :placeholder="t('workflow.assets.descriptionOptional')" />
+        </label>
+        <label class="field">
+          <span>{{ t('pages.assets.modal.traits') }}</span>
+          <input v-model="newEntity.traits" :placeholder="t('workflow.assets.traitsOptionalKeyValueCommaSeparatedE')" />
+        </label>
+        <div class="modal-foot">
+          <button type="button" class="ghost" @click="showCreateEntity = false">{{ t('common.cancel') }}</button>
+          <button type="submit" class="primary" :disabled="!newEntity.name.trim()">{{ t('workflow.assets.createEntity') }}</button>
+        </div>
+      </div>
+    </form>
+  </div>
+
+  <!-- Create CharacterState modal -->
+  <div v-if="showCreateState" class="modal-mask" @click.self="showCreateState = false">
+    <form class="modal panel" @submit.prevent="createState">
+      <div class="modal-head">
+        <span>{{ t('pages.assets.states.create') }}</span>
+        <span class="t-close" @click="showCreateState = false">✕</span>
+      </div>
+      <div class="modal-body">
+        <label class="field">
+          <span>{{ t('pages.assets.states.character') }}</span>
+          <select v-model="newState.characterId">
+            <option v-for="e in entities.filter((x) => x.kind === 'character' || x.kind === 'creature')" :key="e.id" :value="e.id">{{ e.name }}</option>
+          </select>
+        </label>
+        <label class="field"><span>{{ t('pages.assets.states.name') }}</span><input v-model="newState.name" :placeholder="t('pages.assets.states.namePlaceholder')" autofocus /></label>
+        <div class="modal-two">
+          <label class="field"><span>{{ t('pages.assets.states.costume') }}</span><input v-model="newState.costume" :placeholder="t('pages.assets.states.costumePlaceholder')" /></label>
+          <label class="field"><span>{{ t('pages.assets.states.hair') }}</span><input v-model="newState.hair" :placeholder="t('pages.assets.states.hairPlaceholder')" /></label>
+        </div>
+        <div class="modal-two">
+          <label class="field"><span>{{ t('pages.assets.states.injury') }}</span><input v-model="newState.injury" :placeholder="t('pages.assets.states.injuryPlaceholder')" /></label>
+          <label class="field"><span>{{ t('pages.assets.states.heldItems') }}</span><input v-model="newState.heldItems" :placeholder="t('pages.assets.states.heldItemsPlaceholder')" /></label>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="ghost" @click="showCreateState = false">{{ t('common.cancel') }}</button>
+          <button type="submit" class="primary" :disabled="!newState.name.trim() || !entities.some((e) => e.kind === 'character' || e.kind === 'creature')">{{ t('pages.assets.states.create') }}</button>
+        </div>
+      </div>
+    </form>
+  </div>
+
   <div v-if="editing" class="modal-mask" @click.self="editing = null">
     <div class="modal panel">
       <div class="modal-head">
@@ -662,52 +732,86 @@ onMounted(load);
 .kind-filter { display: flex; align-items: center; gap: 6px; margin: 0 0 12px; flex-wrap: wrap; }
 .filter-label { font-size: 12px; color: var(--text-3); margin-right: 4px; }
 .library-section { display: grid; gap: 14px; min-width: 0; }
-.library-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; font-size: 15px; font-weight: 650; color: var(--text); }
-.library-head .panel-note { font-weight: 400; font-size: 11.5px; color: var(--text-3); }
+.library-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 15px; font-weight: 650; color: var(--text); }
+.library-head .panel-note { font-weight: 400; font-size: 11.5px; color: var(--text-3); margin-left: 8px; }
 .library-section .panel-body { padding: 0; }
 
 /* ---------- cards ---------- */
-.list { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
+.list { grid-template-columns: repeat(auto-fill, minmax(248px, 1fr)); gap: 14px; }
 .card {
   background: var(--bg-2);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius);
   padding: 14px 14px 12px;
   box-shadow: var(--shadow-1);
-  display: flex; flex-direction: column; gap: 6px;
+  display: flex; flex-direction: column; gap: 7px;
   transition: border-color 0.15s, box-shadow 0.15s;
 }
 .card:hover { border-color: var(--line-2); box-shadow: var(--shadow-2); }
 .visual-card { overflow: hidden; }
-.linked-image { width: calc(100% + 28px); height: 168px; margin: -14px -14px 6px; object-fit: contain; object-position: center; background: var(--inset); border-bottom: 1px solid var(--line); }
-.image-link-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: auto; padding-top: 7px; border-top: 1px dashed var(--line); }
+.card-cover {
+  position: relative;
+  width: calc(100% + 28px);
+  aspect-ratio: 4 / 3;
+  margin: -14px -14px 4px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--line);
+  overflow: hidden;
+  cursor: pointer;
+}
+.linked-image {
+  width: 100%; height: 100%; display: block;
+  object-fit: cover; object-position: center 22%;
+  transition: transform 0.22s ease;
+}
+.card-cover:hover .linked-image { transform: scale(1.03); }
+.card-cover-empty {
+  width: 100%; height: 100%;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+  color: var(--text-3); font-size: 12px;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+.card-cover:hover .card-cover-empty { background: var(--accent-soft); color: var(--accent-text); }
+.cover-empty-glyph { font-size: 20px; line-height: 1; }
+.cover-kind {
+  position: absolute; top: 8px; left: 8px;
+  backdrop-filter: blur(6px);
+}
+.image-link-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line); }
 .card-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .card-name {
-  font-size: 14px; font-weight: 600; margin: 0; flex: 1;
+  font-size: 14px; font-weight: 650; margin: 0; flex: 1;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .card-desc { font-size: 12.5px; color: var(--text-2); margin: 0; line-height: 1.55; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .card-meta { font-size: 11.5px; color: var(--text-3); margin: 0; line-height: 1.5; }
-.card-actions { display: flex; align-items: center; gap: 4px; flex: none; }
+.card-actions { display: flex; align-items: center; gap: 2px; flex: none; }
 
-/* kind badge — soft tint per kind */
+/* kind badge — accessible semantic palette for light + dark */
 .kind-badge {
-  flex: none; font-size: 11px; font-weight: 600; letter-spacing: 0.02em;
-  padding: 2px 9px; border-radius: 20px; border: 1px solid transparent;
+  flex: none; font-size: 11px; font-weight: 600; letter-spacing: 0.01em;
+  padding: 2px 8px; border-radius: 6px; border: 1px solid var(--line);
+  background: var(--bg-2); color: var(--text-2);
 }
-.kind-badge.info { color: #7fd4ff; background: rgba(79, 172, 254, 0.14); border-color: rgba(79, 172, 254, 0.4); }
+.kind-badge.kind-character { color: var(--kind-character); background: var(--kind-character-soft); border-color: var(--kind-character-line); }
+.kind-badge.kind-scene { color: var(--kind-scene); background: var(--kind-scene-soft); border-color: var(--kind-scene-line); }
+.kind-badge.kind-prop { color: var(--kind-prop); background: var(--kind-prop-soft); border-color: var(--kind-prop-line); }
+.kind-badge.kind-vehicle { color: var(--kind-vehicle); background: var(--kind-vehicle-soft); border-color: var(--kind-vehicle-line); }
+.kind-badge.kind-creature { color: var(--kind-creature); background: var(--kind-creature-soft); border-color: var(--kind-creature-line); }
+.kind-badge.info { color: var(--info); background: var(--info-soft); border-color: color-mix(in srgb, var(--info) 36%, transparent); }
 .type-chip {
   font-size: 10.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase;
   color: var(--text-3); border: 1px solid var(--line-2); border-radius: 5px; padding: 1px 6px;
 }
 .icon-btn {
-  border: none; background: transparent; color: var(--text-3);
+  border: none; background: transparent; color: var(--text-3); padding: 0;
   width: 26px; height: 26px; border-radius: 6px; font-size: 13px; cursor: pointer;
   display: inline-flex; align-items: center; justify-content: center;
   transition: color 0.12s, background 0.12s;
 }
 .icon-btn:hover { color: var(--text); background: var(--bg-subtle); }
-.icon-btn.danger:hover { color: #ff7b72; background: rgba(255, 123, 114, 0.12); }
+.icon-btn.danger:hover { color: var(--bad); background: var(--bad-soft); }
+.modal-two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 
 /* ---------- media ---------- */
 .drop {

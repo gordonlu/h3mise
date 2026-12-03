@@ -10,7 +10,6 @@ import { useActivityStore } from './stores/activity';
 import { t } from './stores/locale';
 import { subscribeEvents, get } from './api/client';
 import AppSidebar from './components/AppSidebar.vue';
-import DotField from './components/DotField.vue';
 import RenderQueueDrawer from './components/RenderQueueDrawer.vue';
 import ToastHost from './components/ToastHost.vue';
 import ConfirmHost from './components/ConfirmHost.vue';
@@ -30,7 +29,7 @@ const health = ref<{ ffmpeg: { available: boolean } } | null>(null);
 const paletteOpen = ref(false);
 const isStudio = computed(() => route.path.startsWith('/studio'));
 const compactShell = computed(() => isStudio.value || route.path === '/welcome');
-const shellColumns = computed(() => (compactShell.value ? '76px minmax(0, 1fr)' : '276px minmax(0, 1fr)'));
+const shellColumns = computed(() => (compactShell.value ? '64px minmax(0, 1fr)' : '248px minmax(0, 1fr)'));
 const projectGuide = ref<ProjectGuideSummary | null>(null);
 let off: (() => void) | null = null;
 let aiTimer: number | undefined;
@@ -145,8 +144,6 @@ watch(() => route.path, () => {
 </script>
 
 <template>
-  <DotField />
-
   <div class="shell" :style="{ gridTemplateColumns: shellColumns }">
     <AppSidebar
       :guide="projectGuide"
@@ -173,7 +170,7 @@ watch(() => route.path, () => {
 </template>
 
 <style scoped>
-.shell { position: relative; z-index: 1; display: grid; grid-template-columns: 276px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); height: 100%; overflow: hidden; }
+.shell { position: relative; z-index: 1; display: grid; grid-template-columns: 248px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); height: 100%; overflow: hidden; }
 .main { min-width: 0; min-height: 0; overflow: auto; }
 .main :deep(.page) { width: 100%; max-width: 1440px; margin: 0 auto; padding: 28px 36px 56px; }
 @media (max-width: 900px) {

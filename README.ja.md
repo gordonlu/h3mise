@@ -4,8 +4,9 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-f4511e" alt="MIT License"></a>
-  <img src="https://img.shields.io/badge/Node.js-%E2%89%A522-339933" alt="Node.js 22 or newer">
+  <img src="https://img.shields.io/badge/Node.js-%E2%89%A522.13-339933" alt="Node.js 22.13 or newer">
   <img src="https://img.shields.io/badge/local--first-yes-f4511e" alt="Local-first">
+  <a href="docs/agent-mcp.ja.md"><img src="https://img.shields.io/badge/MCP-ready-2563eb" alt="MCP ready"></a>
 </p>
 
 <p align="center">
@@ -14,20 +15,16 @@
 
 # H3Mise — ローカル優先 AI 映像プロジェクトワークスペース
 
-> **mise** は映画用語 *mise-en-scène*（ミザンセーヌ / 画面設計）に由来します。
+> **mise** は映画用語 *mise-en-scène*（ミザンセーヌ / 場面設計）に由来します。
+>
+> **生成ツールは映像を作り、H3Mise はその映像をひとつの「作品」に属させる。**
 
-> 生成ツールは映像を作り、H3Mise はその映像をひとつの「作品」に属させる。
-
-H3Mise は **local-first・Shot-first・AI-optional** の AI 映像プロジェクトワークスペースです。生成モデルに画質で勝負するつもりはなく、プロ用編集ソフトの代わりになるつもりもありません。作品のストーリー、アセット、Shot、複数の Take、選択結果、連続性（コンティニュイティ）、レンダリングタスク、タイムラインをひとつに保ち、クリエイターがモデルや Provider を変えても同じプロジェクトを続けられるようにします。
-
-生成ツールはひとつのタスクを終えればそれでよいものですが、長尺映像プロジェクトはすべての決定を覚えていなければなりません。このキャラクターはどの参考画像を使うのか、その Shot をなぜ作り直したのか、複数の Take のうちどれを選んだのか、次のカットが引き継ぐべき状態は何か、失敗タスクはどのサービスに属していたのか。プロジェクト層がないと、そうした情報はチャット履歴、Web タスク、ComfyUI ワークフロー、ローカルフォルダに散らばってしまいます。
-
-H3Mise が管理するのはまさにその層です:
+H3Mise は **local-first・Shot-first・AI-optional** の AI 映像プロジェクト管理・Agent 協業ワークスペースです。生成モデルと画質を競うことも、プロ用 NLE を置き換えることも目指しません。作品のストーリー、オーディオライン、アセット、Shot、不変の Take 履歴、選片結果、連続性、永続化レンダーキュー、タイムラインをローカルに統合管理し、モデルや Provider の切り替えや人間と AI エージェントの引き継ぎをシームレスにします。
 
 ```text
-ストーリー → 物語骨格 / StoryBeat →（任意）Storyboard → Shot 設計 → レンダリングタスク → Take 履歴
-                                                                            ↓
-                                                              Selected → 連続性 → タイムライン
+ストーリー / オーディオライン → 物語骨格 / StoryBeat →（任意）Storyboard → Shot 設計 → レンダリングタスク → Take 履歴
+                                                                                              ↓
+                                                                                Selected → 連続性 → タイムライン書き出し
 ```
 
 ![Good Boy 監督デスク](docs/screenshots/director-desk.png)
@@ -37,170 +34,152 @@ H3Mise が管理するのはまさにその層です:
 [![AI Agent × H3Mise で制作したフル MV「長階有尽」— Bilibili で視聴](docs/images/showcase-changjie-youjin.jpg)](https://www.bilibili.com/video/BV1Wv4M6vEuc)
 
 - **《让 AI Agent 做一支完整 MV No.2｜长阶有尽》**（[Bilibili で視聴](https://www.bilibili.com/video/BV1Wv4M6vEuc)）  
-  AI エージェントが H3Mise を操作して物語・ショット・連続性まで一貫制作したフル尺 MV（RunningHub × MiniMax H3 + Suno）。RunningHub クリエイターコンテスト **「潜力創作者賞」** 受賞（`Gordon_MiniMax`、[受賞者一覧](https://runninghubcncreator.apps.vibex.cn/winners)）。  
-  自分の楽曲で同じ制作フローを試すには、[MV スターターキット](MV_STARTER_KIT/en/README.md) をご覧ください。
+  AI エージェントが H3Mise を操作して物語・ショット・連続性まで一貫制作したフル尺 MV（RunningHub × MiniMax H3 + Suno）。RunningHub クリエイターコンテスト **「潜力創作者賞」** 受賞（`Gordon_MiniMax`、[受賞者一覧](https://runninghubcncreator.apps.vibex.cn/winners)）。
+- **1 曲から MV を作る**：[MV スターターキット](MV_STARTER_KIT/en/README.md) には初心者向け手順、RunningHub 叙事・原音声リップシンク用ワークフロー、ノードマッピング、歌唱プロンプト、白紙テンプレートが揃っており、自分の素材とアカウントですぐ始められます。
 
-## AI エージェントに任せる（設定不要）
+## AI エージェントに任せる（設定不要 / MCP）
 
-Provider や AI の設定は不要です。下のブロックをコーディングエージェント（Claude Code / Cursor / opencode など）に送るだけ。[AGENTS.md](AGENTS.md) のプロトコルに従って、プロジェクト作成・ストーリー・ショット設計・動画生成まで進め、有料レンダーの前には必ず確認を取ります：
+下のブロックをコーディングエージェント（Antigravity / Codex / Claude Code / Cursor / opencode など）に送るだけで、[AGENTS.md](AGENTS.md) のプロトコルに従いプロジェクト作成から生成まで進行し、有料レンダーの前には必ず費用・件数・パラメータを確認します：
 
 ```text
 AGENTS.md を読んでください：https://github.com/gordonlu/h3mise/blob/master/AGENTS.md
 そのプロトコルに従い、H3Mise で次のテーマの動画を制作してください：____。
-推論はあなたが担当（prepare/apply 委任プロトコル）。有料レンダー送信前に費用とパラメータを示し、承認を待つこと。
+推論はあなたが担当（prepare/apply 委任プロトコル）。有料レンダー送信前に費用・件数・パラメータを示し、承認を待つこと。
 ```
 
-エージェントはローカル API 経由で H3Mise を操作します。同じプロジェクトを UI でいつでも引き継げます。
+60 カット超の大型プロジェクトを MCP で操作する場合は、`pnpm mcp` で追加依存なしのローカル stdio ブリッジを起動します（`H3MISE_MCP_PROFILE=compact` を設定すると主要 10 ツール + `h3mise_call` 動的呼び出しのみに絞り、初期スキーマトークンを約 90% 削減します）。詳細は [Agent MCP 日本語ガイド](docs/agent-mcp.ja.md) を参照してください。
 
-## こんな用途に
+## こんな用途に / これは何ではないか
 
-- 複数の生成ツールでひとつの AI 映像を作り、プロジェクト状態をひとつに管理したい。
-- ひとつの Shot に複数のバージョンが生まれるので、ファイルを上書きせず Take の履歴と最終選択を残したい。
-- 数日にわたる長尺制作で、「どこまで進んだか、なぜこの選択か、次は何か」をいつでも再現できるようにしたい。
-- プロジェクト・素材・監督上の決定をローカルに保ち、特定のオンラインワークスペースに縛られたくない。
-- ComfyUI・RunningHub や将来の Provider に生成を任せ、結果の受け皿は同じプロジェクトにしたい。
+**向いている用途：**
+- RunningHub・ComfyUI・外部ツール取込を組み合わせて 1 本の長尺 AI 映像を作り、プロジェクト状態をローカルに一元化したい。
+- 1 Shot あたり複数の Take を生成し、上書きではなく履歴・品質確認・選択根拠を保持したい。
+- 数日間にわたる制作や Agent による 60 カット MV 制作で、即時再開・影響範囲のみの再生成・計画ロック・安全な取り消しを使いたい。
+- プロジェクト・素材・監督上の判断をローカル（`H3MISE_HOME`）に保ち、クラウドに縛られたくない。
 
-## これは何ではないか
+**対象外：**
+- **映像生成モデルではありません**：画質向上やモデル固有の抽選性の解消を約束するものではありません。
+- **ComfyUI の代替ではありません**：ノードグラフ実行は ComfyUI が担い、H3Mise は Render Provider として統合します。
+- **プロ仕様の NLE ではありません**：非破壊トリミング・トランジション・ルック・FFmpeg 書き出しで仕上げますが、高度な編集は専用ソフトに委ねます。
 
-- **映像生成モデルではありません**: より良い出力を約束せず、モデル本来の抽選性も減らせません。
-- **ComfyUI の代替ではありません**: ComfyUI はローカルワークフロー編成を担い続け、H3Mise はそれを作品の Render Provider として使えます。
-- **プロ仕様の NLE ではありません**: トリミング・トランジション・音量正規化・書き出しは基本仕上げのためであり、高度な編集はプロ用ソフトに委ねます。
-- **万能プラットフォームでもありません**: コアのプロジェクトパイプラインは動きますが、クイック編集などの体験はいまだ公開段階で磨いている最中です。
+## 主な機能
 
-## AI 映像はどう管理されるか
+### 1. Studio ノードキャンバスと作品データモデル
+- **制作台 Studio（デフォルト入口 `/studio`）**：ストーリー → ビート → 絵コンテ → ショット → テイク → タイムライン → 書き出しを 1 枚のズーム可能なスイムレーンキャンバスに投影。配線は既存ドメイン操作を実行し、キャンバスは配置・ビューポート・メモのみ保存するためレイアウト削除でも作品データは失われません。複数話プロジェクトは `/studio/series` で一覧管理。ディスクキャッシュ縮略図と操作中スロットリングで大規模プロジェクトでも軽快に動作します。
+- **Shot と Take の厳格な分離**：Shot は監督意図を保持し、生成のたびに不変の新 Take を作成（外部生成動画も Candidate Take として取込可能）。
+- **物語骨格・監督スタイル・任意 Storyboard**：3/6/9 セグメント物語骨格（標準で既存 Beat を原地再構成）、汎用監督属性へのスタイル翻訳、ページ分割対応の任意 Storyboard、参考映像分解、Shot Composer 2D ステージングを搭載。
 
-1. **作品を定義する**: ログライン、本文、総尺を整理し、ストーリーを撮影可能な StoryBeat に分割します。骨格と AI は別セットを末尾追加せず、現在の正式 Beats を標準で再構成します。
-2. **任意の Storyboard**: まず無料の 3 / 6 / 9 コマ文字プランを確認し、その後で独立した RunningHub 生図 App を使うか決めます。承認後は Shotboard に接続し、長いストーリーは自動ページ分割、ページ・単コマ再生成の費用は個別確認します。
-3. **アセットと状態を作る**: 人物・生物・シーン・参考素材を管理し、キャラクターの各時点の状態を記録します。
-4. **Shot を計画する**: 各カットごとに尺、画角、生成モード、メインキャラクター、シーン、Prompt、MP 段階を保存します。
-5. **レンダリングタスクを追跡する**: Preflight 後にタスクを送信し、Provider・タスク ID・進捗・失敗理由・実行時間を記録します。有料の再送信を無料のリトライと混同させません。
-6. **Take と選択を管理する**: 同じ Shot の生成はすべて独立した Take です。他ツールで生成済みの映像を Candidate Take として取り込むこともできます。candidate / selected / rejected の状態を保ち、ファイルを上書きして古い結果を消したりしません。
-7. **連続性を引き継ぐ**: Selected Take の最終フレームと実際の状態を読み取り、人物・動物・小道具・空間関係を次のカットへ渡します。
-8. **組み立てて納品する**: Selected Takes をタイムラインに置き、必要なトリミング、トランジション、音量正規化を行い、ローカルで書き出します。
+### 2. Agent バッチ制作・MCP・ガバナンス
+- **高速 Agent オーケストレーション**：`get_production_cockpit` は省トークンな `format=tsv|compact` と `onlyActionable=1` に対応。`sync_project_spec` はストーリー・Beat・一括 Shot 設定・素材・ファンアウトバインド・Prompt・任意 Preflight を **1 回の呼び出し** で宣言的に同期。`run_agent_pipeline` は選片→タイムライン組立→Film Check→書き出しを 1 回で連続実行します。
+- **変更監査と安全な取り消し（ChangeSet Undo）**：Agent / UI のすべての変更を追記専用 ChangeSet に記録し、競合検知付きで安全に逆適用。生成済み Take・レンダータスク・書き出しファイルは取り消しで削除されません。
+- **影響分析と局所リメイク**：Prompt の二重署名・参照バインド時刻・尺を決定論的に比較し、影響を受けた Shot（`regenerate` / `recheck` / `review`）だけを局所的に再生成します。
+- **レビュー可能な制作計画とユーザーロック**：**Agent ワークベンチ** で計画項目を編集・ロックでき、以後の Agent マージは手動編集・ロック済み項目を上書きしません。承認スナップショットにより入力変化を `staleFields` として自動検知します。
+
+### 3. 差し替え可能な Provider・マルチワークフロー・有料保護
+- **差し替え可能なバックエンド**：**RunningHub AI App**（中国大陸 `runninghub.cn` と海外 `runninghub.ai` を明示分離）、**ComfyUI Local**（`workflow_api.json`）、オフライン **Mock Provider** に対応。
+- **マルチワークフロー制御**：メイン（`t2va`/`ref2va`/`vref2va`）、前後フレーム専用 Frame App（`i2va`/`l2va`/`fl2va`）、独立 `faceswap` ワークフローを分離管理でき、Shot 単位の `workflowId` 固定による並行実行に対応。`0.6–2.0736 MP` 段階および RunningHub ポイント（POINT）課金記録もサポート。
+- **有料タスクの徹底保護**：実レンダリング前にローカル Preflight・アクティブタスクロック・能力検証・明示承認（バッチ有料送信は `confirmPaid: true` と正確な `expectedJobs` が必須）を実施。永続化レンダーキューは再起動後も既存タスクを復旧・照合し、二重課金を防ぎます。詳細は [非同期レンダリング信頼性ガイド](docs/render-reliability.ja.md)。
+
+### 4. オーディオライン・連続性・プロジェクト横断ライブラリ
+- **オーディオライン（Audio Line）**：プロジェクト単位のマスター/ボーカル参照。無音区切り提案、任意ローカル Whisper/ASR 文字起こし、Shot ごとの歌詞バインド、書き出し時のマスター音声差し替えに対応。
+- **連続性ファースト**：人物・生物・小道具・乗り物・シーンのアセットと `CharacterState` 衣装/状態管理、Selected Take 最終フレームの連続性引き継ぎ、`previous_take` フレームチェーン連携。
+- **プロジェクト横断再利用ライブラリ（`/library`）**：Home 単位のグローバルライブラリにキャラ・シーン・衣装・素材・Prompt・制作プランを公開し、別プロジェクトへ独立コピーとして取り込めます。詳細は [再利用ライブラリガイド](docs/reuse-library-guide.md)。
+
+### 5. ローカル仕上げと書き出し
+- 非破壊のクリップトリミング・トランジション・ラウドネス正規化・ホワイトリスト制ルック（`cinematic` / `warm_film` / `bleach_bypass`）。
+- ローカル FFmpeg 書き出し前に決定論的 **Film Check** ゲートを実行。
+- ローカル SQLite（`node:sqlite`）+ フォルダ構成とタブ間プロジェクトロックで安全に運用。
 
 ## Good Boy 同梱サンプル
 
-リポジトリには約 40 秒のシチュエーションコメディ **Good Boy** が同梱されています。Olivia はボーダーコリーの Newton が多くの指示を理解できると自慢しますが、調教師は「本当にトレーニングされているのは Olivia の方だ」と気づきます。サンプルには完全なストーリー、人物・生物アセット、シーン参考、Shot 設計、連続性データが含まれており、そのまま開いて変更し、生成を続けられます。
+約 40 秒のシットコム作品 **Good Boy**（完全なストーリー、人物・ボーダーコリー素材、シーン参考、Shot 設計、連続性データ）を同梱。「プロジェクト」画面から 1 クリックでローカルに複製し、Mock で無料体験できます。
 
 ![Good Boy ストーリー計画](docs/screenshots/story.png)
 
 ![人物・生物・シーンのアセット](docs/screenshots/assets.png)
 
-## 主な機能
-
-- **作品レベルのデータモデル**: ストーリー、アセット、CharacterState、Shot、Take、連続性、タイムラインが、ばらばらなファイル群ではなく明示的な関係を持ちます。
-- **任意の Storyboard**: 無料の 3 / 6 / 9 コマ文字プランと、明示確認された生図。承認後は対応 Shot を再利用または補完し、コマ画像を参照として結びます。再承認しても Shot は重複しません。
-- **物語骨格**: 3 / 6 / 9 セグメントの内蔵構造は、別セットを末尾追加せず現在の正式 Beat を標準で再構成します。AI も現在の Beats を読み、サーバーで原子的に更新して不足 Shot だけを作成します。AI なしでもローカルマッチング可能です。
-- **監督スタイル翻訳**: 馴染みのある作品名・ジャンル・年代は、汎用の監督属性の引き当てにのみ使い、メディア、美術、ライティング、演技、カメラ、編集、サウンドの指示を H3Mise AI・Storyboard・最終 H3 Prompt に注入します。原作の人物やシーンをそのままモデルに再現させることはありません。
-- **Shot と Take の分離**: Shot は監督意図を保持し、生成のたびに新しい Take が作られます。外部生成の映像も指定 Shot に Take として入り、やり直しやツール変更でも履歴と選択根拠は残ります。
-- **永続化されたレンダリングキュー**: Provider タスク ID、状態、実行時間、失敗段階を保存。遠端成功・ローカル状態異常の際は、再課金ではなく既存タスクを突き合わせます。
-- **差し替え可能な Provider**: ComfyUI Local、RunningHub AI App、オフライン Mock をプロジェクトごとに明示できます。バックエンドの変更でストーリーやカット構成を立て直す必要はありません。
-- **連続性ワークフロー**: Selected 後に最終フレームの実際の状態記録を促し、人物・生物・小道具・空間関係を次 Shot へ継承します。
-- **アセットとキャラクター状態**: 動物、ロボット、擬人化クリーチャーもメインキャラクターとして CharacterState にバインドできます。
-- **マルチモーダル AI 支援**: Shot 設計や連続性のブラッシュアップ時に参考画像や最終フレームを読み取ります。視覚認識の失敗はテキストコンテキストへフォールバックし、AI 未設定でもすべて手動作業が可能です。
-- **生成パラメータの記録**: 生成モード、参照素材、尺、画角、`0.6 / 0.8 / 1.0 / 1.2 MP` などのパラメータを保存し、各 Take がどう生まれたかを後から追えます。
-- **有料タスクの保護**: 実レンダリング前にローカル Preflight を実行し、アクティブタスクロックと能力チェックで誤送信・重複送信を減らします。
-- **ワンクリック照合**: 未カバー Beat から作る Shot も事前の実タスク数に含めます。Candidate Take や実行中タスクがあれば、選択・拒否・照合まで再送信しません。
-- **基本のローカル仕上げ**: Selected Takes をタイムラインに入れてトリミング・トランジション・音量統一を行い、FFmpeg で書き出します。これは納品経路であって、製品の主な競争点ではありません。
-- **Local-first**: プロジェクトデータとメディアは `H3MISE_HOME` に保存。同じブラウザの複数タブはプロジェクトロックにより、別プロジェクトへの同時操作を防ぎます。
-
 ## クイックスタート
 
 ### ワンクリック起動（推奨）
 
-npm を含む [Node.js 22.13 以降](https://nodejs.org/) をインストールし、全ファイルを展開します。Windows は **`start.bat`** をダブルクリック、macOS は **`start.command`**（必要なら実行権限を付与）、Linux は **`sh start.sh`**。依存関係と UI を自動準備し、ブラウザを開きます。使用中は起動ウィンドウを開いたままにし、Ctrl+C で停止します。pnpm のグローバル導入や `.env` の作成は不要です。Key 未設定時は入門画面が開き、無料 Mock サンプルとローカル設定へ進めます。FFmpeg / FFprobe は動画処理に必要ですが、閲覧と計画には不要です。[入門・トラブル解決](START_HERE.md) を参照してください。
+npm 同梱の [Node.js 22.13+](https://nodejs.org/) を導入し、展開後以下を実行します：
+- **Windows**：**`start.bat`** をダブルクリック
+- **macOS**：**`start.command`** を開く
+- **Linux**：**`sh start.sh`** を実行
 
-### 開発者向け手動起動
+依存関係と UI を自動構築してブラウザを開きます。API Key なしでも Mock デモで体験可能。詳細は [入門・トラブル解決](START_HERE.md) を参照してください。
 
-Node.js ≥ 22.13（`node:sqlite` 同梱）と FFmpeg が必要です。
+### 開発者向け手順・運用 CLI
+
+Node.js ≥ 22.13 と FFmpeg（`ffmpeg` / `ffprobe` が `PATH` にあること）が必要です：
 
 ```bash
 pnpm install
 
-# 開発モード
-pnpm dev:server   # API: http://127.0.0.1:4789
-pnpm dev:web      # UI: http://127.0.0.1:5188
+# 開発モード（API :4789 と Web :5188 を並行起動）
+pnpm dev
 
-# 本番モード
-pnpm --filter @h3mise/web build
-pnpm start
-```
-
-### Windows（PowerShell）
-
-まず [Node.js 22.13+](https://nodejs.org/) をインストールし、PowerShell で pnpm と FFmpeg を用意します:
-
-```powershell
-corepack enable
-corepack prepare pnpm@11.7.0 --activate
-choco install ffmpeg -y
-
-node --version
-pnpm --version
-ffmpeg -version
-ffprobe -version
-pnpm install
+# 本番ビルドと起動
 pnpm build
 pnpm start
+
+# 冪等な運用 CLI（スクリプト・Agent 向け推奨）
+node scripts/h3mise.mjs up --json
+node scripts/h3mise.mjs status --json
+node scripts/h3mise.mjs doctor --json
 ```
 
-Chocolatey がなくても FFmpeg を自分でインストールして構いませんが、`ffmpeg.exe` と `ffprobe.exe` の両方が `PATH` に入っていることを確認してください。デフォルトのプロジェクトディレクトリは `%USERPROFILE%\.h3mise` です。素材はドライブ文字の絶対パスにも、`\\server\share\file.mp4` 形式の LAN 共有パスにも対応します。
+> Windows PowerShell では `corepack enable && corepack prepare pnpm@11.7.0 --activate` で pnpm を有効化できます。既定データディレクトリは `%USERPROFILE%\.h3mise` で、ローカル絶対パスおよび `\\server\share\...` 共有パスに対応します。ローカル GPU 実行は [ComfyUI ガイド](ComfyUI.md) を参照してください。
 
-最初に「プロジェクト」ページを開き、同梱デモをインストールできます。プロジェクトはローカルデータディレクトリへコピーされるため、編集してもリポジトリ内の元サンプルは影響を受けません。
+## 設定と MCP
 
-> まだ実生成は不要なら Mock Provider で全フローをオフライン体験できます。ローカル生成には [ComfyUI 接続ガイド](ComfyUI.md) に沿って自分の API Format ワークフローを読み込みます。
-
-## 設定
-
-設定の大半は **設定** ページで完結します。
-
-RunningHub には地域別の 2 サイトがあります:
-
-- 中国大陸: [runninghub.cn](https://www.runninghub.cn/) · [API ドキュメント](https://www.runninghub.cn/runninghub-api-doc-cn/)
-- 海外 / Global: [runninghub.ai](https://www.runninghub.ai/) · [API Documentation](https://www.runninghub.ai/runninghub-api-doc-en/)
-
-まず **設定 → Provider — RunningHub AI App → RunningHub 地域** で地域を選び、そのサイトで作成したアカウント、API Key、動画 AI App ID、Storyboard AI App ID を使用してください。地域をまたいで混用しないでください。地域を切り替えると以前のノード検証状態は消去され、再検出が必要になります。切り替えだけで有料タスクが送信されることはありません。
+大半の設定は **設定** ページで完結し、JSON の手編集や `.env` のコミットは不要です。
 
 | 設定項目 | 説明 |
 | --- | --- |
-| **RunningHub 地域** | 中国大陸 `runninghub.cn` または海外 `runninghub.ai` を選択。動画、Storyboard、アップロード、照会は選択地域へ統一 |
-| **RunningHub API Key** | 実レンダリングに必須で、選択したサイトの Key を使用。`RUNNINGHUB_API_KEY` 環境変数でも設定可 |
-| **AI App** | 自分の AI App ID とノードマッピングを貼り付け、またはワークフローノードを自動検出 |
-| **Storyboard 生図** | 任意の独立 RunningHub AI App。同じ API Key を使用しつつ、App ID、Prompt / Size / Layout Image のノードマッピング、サイズ、費用見積を個別に保持 |
-| **ComfyUI Local** | `workflow_api.json` を読み込み、入力マッピングを検査してローカルサービスを検出。詳細は [ComfyUI.md](ComfyUI.md) |
-| **内蔵 AI** | `AI_BASE_URL / AI_API_KEY / AI_MODEL` で OpenAI 互換モデルを設定 |
+| **RunningHub 地域** | 中国大陸（[runninghub.cn](https://www.runninghub.cn/)）または海外（[runninghub.ai](https://www.runninghub.ai/)）を最初に選択。アカウント・Key・全 AI App は同一地域に統一 |
+| **RunningHub API Key** | 設定画面または `RUNNINGHUB_API_KEY` 環境変数で保持。ステータス API は平文キーを返しません |
+| **動画 / Frame / 顔交換 App** | App ID を登録してノード検出（`apiCallDemo`）を実行。各ワークフローは独立したマッピングと検証状態を保持 |
+| **Storyboard 生図 App** | 任意の独立有料画像ワークフロー。同じ Key を共有しつつマッピングと費用見積を個別管理 |
+| **ComfyUI Local** | API Format の `workflow_api.json` を取り込みローカルノードを検出（[ComfyUI.md](ComfyUI.md)） |
+| **内蔵 AI / 任意 ASR** | `AI_BASE_URL` / `AI_API_KEY` / `AI_MODEL`（OpenAI 互換）、任意の `ASR_BASE_URL` / `ASR_MODEL` またはローカル `whisper` |
 
-その他の任意環境変数: `PORT`（既定 `4789`）、`H3MISE_HOME`（既定 `~/.h3mise`）、`H3MISE_PROVIDER=mock|runninghub`、`H3MISE_SERVE_WEB=0`。
+任意環境変数：`PORT`（既定 `4789`）、`H3MISE_HOME`（既定 `~/.h3mise`）、`H3MISE_PROVIDER=mock|runninghub|comfyui`、`H3MISE_SERVE_WEB=0`、`H3MISE_MCP_PROFILE=full|compact`。
 
-Provider に不慣れなら、まずコーディングアシスタントに [AGENTS.md](AGENTS.md) を読ませてください。RunningHub の安全な設定、自動ノード検出、初回低コスト検証が書かれています。ComfyUI の Agent 接続プロトコル、Profile マッピング、トラブルシューティングは [ComfyUI.md](ComfyUI.md) にあります。アシスタントは確認なしで実レンダリングを開始してはいけません。
+**MCP ブリッジ**：`pnpm mcp` でローカル stdio MCP サーバーを起動できます。ツール一覧、60 ショットバッチ運用、Codex 設定例は [Agent MCP ガイド](docs/agent-mcp.ja.md) に記載。有料レンダーは必ず明示承認（`confirmPaid: true` + `expectedJobs`）を要求し、API Key 参照や Take・プロジェクト削除は開放していません。
 
-## ページ
+## ページ一覧
 
-- **制作台 Studio（ベータ・デフォルト入口）**: ストーリー → ビート → 絵コンテ → ショット → テイク → タイムライン → 書き出しを 1 枚のズーム可能なノードキャンバスに集約。ノードと接続は既存ドメインオブジェクトの投影で、キャンバスは位置・折りたたみ・ビューポート・メモだけを保存します。接続を引くことは 1 回の明示的なドメイン操作で、有料アクションは必ず費用確認を経由します。複数エピソードのプロジェクトはシリーズ一覧で切り替えられます。従来のページもすべて残ります。
-- **クイック編集（準備中）**: 簡易入口はありますが、編集操作はプロ用タイムラインへ飛ぶため、まだ初心者向けの完結ループには至っていません。
-- **ストーリー**: 事実、本文、総尺、正式 StoryBeat。骨格と AI は現在の Beats を再構成し、未カバー Beat から不足 Shot と最小 DirectorPlan を補えます。
-- **Storyboard（任意）**: 無料の文字コマ編集と明示確認された生図。承認後は Shotboard に接続し、不要なら丸ごとスキップできます。
-- **Shot**: Shotboard と Director Desk。アセットバインド、Shot 設計、Prompt 生成、Preflight、レンダリング。
-- **アセット**: 人物、生物、シーン、キャラクター状態、メディア素材、参照バインド。
-- **タイムライン**: トリミング、トランジション、ローカル書き出し。
-- **設定**: 動画 Provider、任意の Storyboard 生図 Provider、監督スタイル、内蔵 AI、ワークフローノード、環境チェック。
+- **制作台 Studio（既定入口 `/studio`）**：全工程ノードキャンバスとシリーズ一覧（`/studio/series`）。
+- **ストーリー（`/story`）**：本文・物語骨格・オーディオライン区切り・StoryBeat 管理。
+- **Storyboard（`/storyboard`）**：任意の無料テキスト絵コンテとページ別確認付き生図。
+- **Shot（`/shots`）**：Shotboard・Director Desk・Shot Composer 2D ステージング。
+- **アセット（`/assets`）**：人物・生物・シーン・小道具・乗り物・キャラクター状態・参照バインド。
+- **再利用ライブラリ（`/library`）**：プロジェクト横断のアセット・Prompt・制作プラン共有。
+- **ワンクリック制作・Agent ワークベンチ（`/production`）**：進行総覧、自動制作照合、計画ロック、影響分析、変更取り消し。
+- **参考映像分解（`/reference-breakdown`）**：ローカル動画のシーン分解と参考ノート。
+- **タイムライン（`/timeline`） & クイック編集（`/quick-edit`）**：トリミング・トランジション・ルック・Film Check・FFmpeg 書き出し。
+- **設定（`/settings`）**：Provider 地域、ワークフロー検出、監督スタイル、内蔵 AI、環境診断。
 
-## リポジトリ構成
+## リポジトリ構成と技術スタック
 
 ```text
-shared/   # Server と Web が共有するドメイン型
-server/   # Node + Hono + SQLite + FFmpeg + Provider + RenderQueue
-web/      # Vue 3 フロントエンド
-demo/     # インストール可能なサンプルプロジェクト
-scripts/  # 運用・検証スクリプト
+shared/          # Server / Web 共通ドメイン型、キャンバス規則、決定論的レーン配置
+server/          # Node + Hono + node:sqlite + FFmpeg + Provider + RenderQueue + Agent 層
+web/             # Vue 3 + TypeScript + Vite + Vue Flow フロントエンド
+tools/           # 追加依存なしローカル MCP stdio ブリッジ（h3mise-mcp.mjs）
+scripts/         # ワンクリック起動、運用 CLI、信頼性 / E2E 検証スイート
+demo/            # 同梱サンプルプロジェクト（Good Boy / Last Film Reel）
+skills/          # H3 演出・脚本スキルパック
+MV_STARTER_KIT/  # 楽曲から MV 制作を始めるスターターキット
 ```
 
-技術スタック: Vue 3 + TypeScript + Vite · Node.js + Hono · SQLite (`node:sqlite`) · FFmpeg · SSE
+技術スタック：Vue 3 + TypeScript + Vite + Vue Flow · Node.js 22 (`node:sqlite`) + Hono · FFmpeg · SSE · MCP stdio
 
 ## H3 プロンプト・スキルリソース
 
-- [h3skills.com](https://www.h3skills.com/)：MiniMax H3 のプロンプトと演出技法のコレクション。
-- [awesome-minimax-h3-skills](https://github.com/gordonlu/awesome-minimax-h3-skills)：対応するオープンソースのスキル・プロンプト集。外部 AI やエージェントの参考資料として使えます。
+- [h3skills.com](https://www.h3skills.com/)：MiniMax H3 プロンプトおよび演出技法集。
+- [awesome-minimax-h3-skills](https://github.com/gordonlu/awesome-minimax-h3-skills)：外部 AI やエージェント向けオープンソースのスキル・プロンプト集。
 
 ## License
 

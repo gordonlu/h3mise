@@ -5,19 +5,30 @@ import { spawn, execFileSync } from 'node:child_process';
 import { access, mkdir, readdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
-// ffmpeg 5.1 renamed the vsync selector to `-fps_mode`; older 4.x builds (e.g.
-// the sandbox's 4.4.2) only accept `-vsync`. Detect once and reuse the right
-// flag so VFR/frame-skip exports work on both.
+// ffmpeg 5.1 renamed the vsync selector to `-fps_mode`; older builds (4.x, 5.0.x,
+// or `n4.x` tagged builds) only accept `-vsync`. Detect once and reuse the right
+// flag so VFR/frame-skip exports work across all versions.
 let cachedFpsModeArgs: string[] | null = null;
+export function parseFfmpegMajorMinor(versionOutput: string): { major: number; minor: number } | null {
+  const match = versionOutput.match(/ffmpeg version\s+n?(\d+)\.(\d+)/i);
+  if (!match) return null;
+  return { major: Number(match[1]), minor: Number(match[2]) };
+}
+export function fpsModeArgsForVersion(versionOutput: string): string[] {
+  const parsed = parseFfmpegMajorMinor(versionOutput);
+  if (parsed && (parsed.major < 5 || (parsed.major === 5 && parsed.minor < 1))) {
+    return ['-vsync', 'vfr'];
+  }
+  return ['-fps_mode', 'vfr'];
+}
 function fpsModeArgs(): string[] {
   if (!cachedFpsModeArgs) {
-    let flag = '-fps_mode';
+    let args = ['-fps_mode', 'vfr'];
     try {
       const version = execFileSync('ffmpeg', ['-version'], { encoding: 'utf8', timeout: 4000 });
-      const major = Number(version.match(/ffmpeg version (\d+)/)?.[1] ?? '5');
-      if (Number.isInteger(major) && major < 5) flag = '-vsync';
+      args = fpsModeArgsForVersion(version);
     } catch { /* keep the modern default if probing is unavailable */ }
-    cachedFpsModeArgs = [flag, 'vfr'];
+    cachedFpsModeArgs = args;
   }
   return cachedFpsModeArgs;
 }
@@ -160,6 +171,21 @@ export class Ffmpeg {
   /** Generic raw invocation with our spawn/timeout/error semantics. */
   async runRaw(args: string[], inputLabel?: string, timeoutMs = 600_000): Promise<void> {
     await run('ffmpeg', args, inputLabel, timeoutMs);
+  }
+
+  /** Generate a lightweight JPEG thumbnail (first frame for video, scaled image
+   * for stills) so canvas views never decode hundreds of full-res assets. */
+  async makeThumbnail(inputPath: string, outputPath: string, maxWidth = 320): Promise<void> {
+    const width = Math.min(640, Math.max(96, Math.round(maxWidth)));
+    await mkdir(dirname(outputPath), { recursive: true });
+    await run('ffmpeg', [
+      '-y', '-v', 'error',
+      '-i', inputPath,
+      '-frames:v', '1',
+      '-vf', `scale='min(iw,${width})':-2:flags=fast_bilinear`,
+      '-q:v', '5',
+      outputPath,
+    ], `thumb:${inputPath}`, 30_000);
   }
 
   /** Decode one image to tightly packed RGBA. PNG composers use pngjs instead. */

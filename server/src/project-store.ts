@@ -1,6 +1,6 @@
 // Project store: global registry + current project lifecycle + storage layout.
 
-import { cp, mkdir, readFile, writeFile, readdir, rm } from 'node:fs/promises';
+import { access, cp, mkdir, readFile, writeFile, readdir, rm } from 'node:fs/promises';
 import { join, resolve, relative, isAbsolute } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -340,6 +340,14 @@ export class ProjectStore {
       return found;
     }
     const knownRows = this.registry.all<{ id: string; dir_path: string }>('SELECT id, dir_path FROM projects');
+    const isMissingOnDisk = async (candidatePath: string): Promise<boolean> => {
+      try {
+        await access(candidatePath);
+        return false;
+      } catch {
+        return true;
+      }
+    };
     for (const name of entries) {
       const dirPath = join(this.projectsDir, name);
       const config = await this.readConfig(dirPath);
@@ -349,22 +357,31 @@ export class ProjectStore {
       const now = new Date().toISOString();
       // A moved, restored or copied H3MISE_HOME keeps the project folder name,
       // whose trailing token is the stable id suffix (<slug>-<8hex>.h3studio).
-      // Relocate the stale absolute dir_path instead of registering the same
-      // project a second time under a new random id.
+      // Relocate the stale absolute dir_path ONLY when the registered path is
+      // actually missing on disk so local backup copies never hijack a live project.
       const escapedSuffix = PROJECT_SUFFIX.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const suffixMatch = name.match(new RegExp(`-([0-9a-f]{8})${escapedSuffix}$`, 'i'));
-      let relocatedId: string | null = suffixMatch ? `proj-${suffixMatch[1]!.toLowerCase()}` : null;
-      if (relocatedId && !this.registry.get<{ id: string }>('SELECT id FROM projects WHERE id = ?', [relocatedId])) {
-        relocatedId = null;
+      let relocatedRow: { id: string; dir_path: string } | null = null;
+      if (suffixMatch) {
+        const candidateId = `proj-${suffixMatch[1]!.toLowerCase()}`;
+        const row = knownRows.find((candidate) => candidate.id === candidateId) ?? null;
+        if (row && await isMissingOnDisk(row.dir_path)) {
+          relocatedRow = row;
+        }
       }
-      if (!relocatedId) {
-        // Fallback for renamed folders: match by unique folder basename.
-        const byBase = knownRows.find((row) => row.dir_path.replace(/\\/g, '/').split('/').pop() === name);
-        if (byBase) relocatedId = byBase.id;
+      if (!relocatedRow) {
+        // Fallback for renamed folders: match only a unique missing folder basename.
+        const sameBase = knownRows.filter((row) => row.dir_path.replace(/\\/g, '/').split('/').pop() === name);
+        const missingMatches: Array<{ id: string; dir_path: string }> = [];
+        for (const row of sameBase) {
+          if (await isMissingOnDisk(row.dir_path)) missingMatches.push(row);
+        }
+        if (missingMatches.length === 1) relocatedRow = missingMatches[0]!;
       }
-      if (relocatedId) {
-        this.registry.run('UPDATE projects SET dir_path = ?, updated_at = ? WHERE id = ?', [dirPath, now, relocatedId]);
-        const relocated = await this.get(relocatedId);
+      if (relocatedRow) {
+        this.registry.run('UPDATE projects SET dir_path = ?, updated_at = ? WHERE id = ?', [dirPath, now, relocatedRow.id]);
+        relocatedRow.dir_path = dirPath;
+        const relocated = await this.get(relocatedRow.id);
         if (relocated) found.push(relocated);
         continue;
       }

@@ -180,7 +180,7 @@ onUnmounted(() => stopEvents?.());
         <article><span>{{ t('workflow.production.spent') }}</span><strong>{{ overview.summary.spentCny > 0 || !overview.summary.spentPoints ? `¥${overview.summary.spentCny.toFixed(2)}` : `${overview.summary.spentPoints} pts` }}</strong><small>{{ [overview.summary.spentCny > 0 && overview.summary.spentPoints ? `${overview.summary.spentPoints} pts` : '', overview.summary.spentCoins ? `${overview.summary.spentCoins} coins` : '', t('workflow.production.providerReported')].filter(Boolean).join(' · ') }}</small></article>
       </section>
 
-      <AgentWorkbench @changed="load(true)" />
+      <AgentWorkbench :provider-id="providerId" :provider-name="chosenProvider?.name" :megapixels="megapixels" @changed="load(true)" />
 
       <section class="next-section">
         <div class="section-title">

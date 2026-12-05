@@ -27,6 +27,6 @@ demo/**/*.db-shm
 coverage/
 output/
 artifacts/
-.rh-research/
+docs/*-report.md
 .h3mise-cookie.txt
 .playwright-mcp/

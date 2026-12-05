@@ -10,21 +10,23 @@ The bridge excludes Take deletion, provider credentials, and project deletion. T
 
 For projects with dozens of Shots, do **not** loop the granular per-shot tools. The cockpit + batch layer collapses a ~60-shot MV from hundreds of tool calls into a handful of coarse, resumable calls:
 
-1. `get_production_cockpit` — call first in every new or recovered session. One compact response carries the phase, stage counts, per-shot ids (prompt/preflight/active jobs/candidate & selected takes/timeline), active jobs with provider task ids, the review queue with poster/video URLs, the active auto-produce run, blockers, and concrete `nextActions` whose `args` are already filled for this project.
-2. Plan in one call: `apply_story_plan` with the full Beat board and `createMissingShots: true` (or `bulk_create_shots`).
-3. Import reused media in one call: `bulk_import_media`.
-4. Configure and bind in batches: `bulk_update_shots` and `bulk_create_bindings` (fan one recurring asset out to many `shotIds`, or pass explicit `items[]`).
-5. `prepare_render_batch` compiles missing/stale Prompts and runs Preflight for every eligible Shot; inspect with `get_render_batch_plan`.
-6. `submit_render_batch` submits the `ready` set (or explicit `shotIds` / `shots[]`) through the identical gates as `submit_render`; active, blocked and candidate-Take Shots are skipped with reasons. Re-submitting an active wave creates no duplicate jobs. For RunningHub, pass `confirmPaid: true` and `expectedJobs` equal to the exact number about to submit; a mismatch is rejected before any paid task is created.
-7. `wait_render_jobs` waits on **many** job ids in one bounded call (`settle: "all"` default, or `"any"` to review early Takes); repeat with the same ids after `timedOut`.
-8. Human review checkpoint: `list_review_queue` (plus `prepare_take_review` / open poster and video URLs). The user may select/reject in the UI at any time; re-read the cockpit before `select_takes` so manual choices are preserved. `select_takes` batch-selects `{selections:[{takeId}]}`; `select_take` / `reject_take` remain available per Shot.
-9. `quick_build_timeline` adds all selected Takes in Shot order without touching existing clips; then `run_film_check`, `export_timeline`, and bounded `wait_background_job` (or `inspect_jobs`). Finish with `list_timeline_exports`.
+1. `get_production_cockpit` — call first in every new or recovered session. One compact response carries the phase, stage counts, per-shot ids (prompt/preflight/active jobs/candidate & selected takes/timeline), active jobs with provider task ids, the review queue with poster/video URLs, the active auto-produce run, blockers, and concrete `nextActions` whose `args` are already filled for this project. Pass `format: "tsv"` (or `"compact"`) and `onlyActionable: true` to shrink a 60-shot snapshot to a few kilobytes of token-dense lines.
+2. Fast declarative setup in **one call**: `sync_project_spec` accepts story, beats/shots, `shotDefaults`, per-shot patches, `mediaPaths`, fan-out `bindings`, `prompts`, and optional `prepareBatch: true` — collapsing setup from 5+ round-trips into one atomic HTTP call. (Granular batch equivalents remain available: `apply_story_plan`, `bulk_create_shots`, `bulk_import_media`, `bulk_update_shots`, `bulk_create_bindings`.)
+3. `prepare_render_batch` compiles missing/stale Prompts and runs Preflight for every eligible Shot (or an explicit `shotIds` subset); inspect with `get_render_batch_plan`.
+4. `submit_render_batch` submits the `ready` set (or explicit `shotIds` / `shots[]`) through the identical gates as `submit_render`; active, blocked and candidate-Take Shots are skipped with reasons. Re-submitting an active wave creates no duplicate jobs. For RunningHub, pass `confirmPaid: true` and `expectedJobs` equal to the exact number about to submit; a mismatch is rejected before any paid task is created.
+5. `wait_render_jobs` waits on **many** job ids in one bounded call (`settle: "all"` default, or `"any"` to review early Takes); repeat with the same ids after `timedOut`.
+6. Human review checkpoint: `list_review_queue` (plus `prepare_take_review` / open poster and video URLs). The user may select/reject in the UI at any time; re-read the cockpit before `select_takes` so manual choices are preserved. `select_takes` batch-selects `{selections:[{takeId}]}`; `select_take` / `reject_take` remain available per Shot.
+7. `run_agent_pipeline` runs deterministic non-paid sequences in a single call (e.g., `select_latest_candidates` -> `quick_build_timeline` -> `run_film_check` -> `export_timeline` -> `export_handoff`). Individual timeline tools (`quick_build_timeline`, `run_film_check`, `export_timeline`, `wait_background_job`, `list_timeline_exports`) remain available when step-by-step control is preferred.
+
+### Compact MCP tool profile (minimal schema overhead)
+
+By default, `tools/h3mise-mcp.mjs` exposes the full tool catalog. Set `H3MISE_MCP_PROFILE=compact` to expose only the 10 core workflow tools plus `h3mise_call` (which supports `discover` lookup and dynamic dispatch to every other tool), shrinking initial tool-schema tokens by ~90%.
 
 ### Interruption and recovery
 
 Render jobs, Takes, selections and the timeline are persistent; the server recovers queued/in-flight work on restart (tasks with a provider task id resume polling; unsubmitted queued rows re-queue; pre-submission interruptions are marked failed and can be resubmitted). Killing the agent waiter never cancels server-side work. After an interrupted session (or a server restart), start a new MCP session and call `get_production_cockpit` — do **not** rely on remembered job ids or resubmit unknown tasks. The cockpit's `recovery.activeJobIds`, `activeJobs` and `nextActions` give the exact continuation calls. `export_production_handoff` writes a derived Markdown resume brief to `handoff/RESUME.md` inside the project for humans or a fresh agent.
 
-A reproducible 60-shot / ~180 s Mock MV e2e (baseline granular flow vs improved batch flow, plus a kill/restart recovery leg) lives in `scripts/reliability/mv-agent-e2e.mjs`; see `docs/agent-mv-e2e-report.md` for measured call counts and timings.
+A reproducible 60-shot / ~180 s Mock MV e2e (baseline granular flow vs improved batch flow, plus a kill/restart recovery leg) lives in `scripts/reliability/mv-agent-e2e.mjs`.
 
 ## Start H3Mise
 
@@ -39,7 +41,7 @@ pnpm dev:server
 From the repository root:
 
 ```powershell
-codex mcp add h3mise --env H3MISE_API_URL=http://127.0.0.1:4789 -- node D:\code\h3mise\tools\h3mise-mcp.mjs
+codex mcp add h3mise --env H3MISE_API_URL=http://127.0.0.1:4789 -- node <path-to-h3mise>/tools/h3mise-mcp.mjs
 ```
 
 Alternatively, add a project-scoped `.codex/config.toml` in a trusted checkout:
@@ -48,13 +50,15 @@ Alternatively, add a project-scoped `.codex/config.toml` in a trusted checkout:
 [mcp_servers.h3mise]
 command = "node"
 args = ["tools/h3mise-mcp.mjs"]
-cwd = "D:\\code\\h3mise"
+cwd = "/path/to/h3mise"
 default_tools_approval_mode = "writes"
 startup_timeout_sec = 10
 tool_timeout_sec = 60
 
 [mcp_servers.h3mise.env]
 H3MISE_API_URL = "http://127.0.0.1:4789"
+# Optional: expose only 10 super-tools + h3mise_call dynamic dispatch
+# H3MISE_MCP_PROFILE = "compact"
 ```
 
 Restart Codex after changing MCP configuration. Use `/mcp` or `codex mcp list` to confirm that `h3mise` is connected.
@@ -66,15 +70,22 @@ Restart Codex after changing MCP configuration. Use `/mcp` or `codex mcp list` t
 - `list_entities`, `create_entity`, `list_character_states`, `create_character_state`
 - `list_media`, `import_media_path`
 - `get_production_overview`, `list_shots`, `update_shot`, `inspect_shot`
-- **Cockpit/resume:** `get_production_cockpit`, `export_production_handoff`
+- **Fast declarative & pipeline:** `sync_project_spec`, `run_agent_pipeline`, `h3mise_call`
+- **Cockpit/resume:** `get_production_cockpit` (`format: "json"|"compact"|"tsv"`, `onlyActionable`), `export_production_handoff`
 - **Batch planning/assets/config:** `apply_story_plan`, `bulk_create_shots`, `bulk_update_shots`, `bulk_import_media`, `bulk_create_bindings`
 - **Batch production:** `get_render_batch_plan`, `prepare_render_batch`, `submit_render_batch`, `wait_render_jobs`
 - **Review/selection:** `list_review_queue`, `select_take`, `select_takes`, `reject_take`
 - **Timeline/export:** `get_timeline`, `quick_build_timeline`, `add_timeline_clip`, `run_film_check`, `export_timeline`, `wait_background_job`, `list_timeline_exports`
 - **Change history/undo:** `list_change_history`, `get_change_set`, `undo_change_set`
-- **Impact/remake:** `get_impact_analysis`, `preview_change_impact`, `remake_shots`
+- **Impact/remake:** `get_impact_analysis` (`format: "json"|"tsv"`, `onlyActionable`), `preview_change_impact`, `remake_shots`
 - **Production plan:** `get_production_plan`, `save_production_plan`, `update_production_plan_item`, `approve_production_plan`
 - **Cross-project library:** `search_library`, `list_library`, `get_library_item`, `publish_to_library`, `import_library_item`, `update_library_item`, `delete_library_item`
+- **Composer & Canvas:** `get_shot_composer`, `save_shot_composer`, `export_shot_composer`, `get_canvas_graph` (read-only Studio node/edge projection for the active episode)
+- **References & Prompts:** `list_reference_bindings`, `create_reference_binding`, `build_context_package`, `parse_director_plan`, `apply_director_plan`, `compile_prompt`, `import_prompt`, `create_revision_prompt`
+- **Single-shot render & review:** `review_take`, `run_preflight`, `submit_render`, `inspect_render_jobs`, `wait_render_job`, `inspect_jobs`
+- **Provider configuration:** `get_runninghub_config`, `set_runninghub_region`, `configure_runninghub_video_profile`, `detect_runninghub_video_nodes`, `configure_runninghub_storyboard_profile`, `detect_runninghub_storyboard_nodes`
+
+`run_preflight` performs checks only. It cannot submit a render.
 
 ## Change history, safe undo, impact analysis and plans
 
@@ -87,20 +98,9 @@ Every agent/batch and UI mutation is journaled as an append-only **ChangeSet** (
 
 `get_impact_analysis` compares Prompt reference/production signatures, binding timestamps, Take/Prompt versions, durations and timeline clips to classify every Shot (`in_flight`, `regenerate`, `recheck`, `review`, `up_to_date`, `ready`, `not_started`) with concrete reasons and scoped id lists (`remakeShotIds`, `prepareShotIds`, `reviewShotIds`). `preview_change_impact` estimates scope before applying an asset/duration/prompt change. `remake_shots` runs a **scoped** prepare (forced compile/preflight for the given ids) plus gated submission, so mid-production edits only redo affected Shots instead of the whole MV.
 
-The **production plan** (`production_plans` versions) stores reviewable intent (ordered items, planned duration/mode, asset roles, planning status, locks). `get_production_plan` reconciles each item with the live Cockpit read model — execution state is derived, never copied into the plan. Agent `save_production_plan` merges by `shotId`, uses `baseRevision` optimistic concurrency (`409 stale_plan`), and **never overwrites `locked` or `userEditedFields`**; user edits through `update_production_plan_item` are protected from later agent merges. Approving a plan snapshots each item's Shot fingerprint, Prompt id, reference signature and production signature as short content hashes, so a 60-item plan with execution is about 21 KB instead of duplicating full binding JSON (down from about 120 KB in the first implementation). Auto-managed character/scene entity bindings are baselined through their image asset ids, so normal Ref2VA prompt preparation does not produce a false stale signal; replacing the entity image does. If the Shot, duration, references or an existing Prompt changes afterwards, `get_production_plan` reports `staleFields` and the row's execution state becomes `stale`; an old approved plan is never executed over the newer edit. Any save starts a new draft revision, so edit then re-approve. The web Production page hosts the same three workflows in the **Agent Workbench** panel (plan table / impact / history with one-click undo).
+The **production plan** (`production_plans` versions) stores reviewable intent (ordered items, planned duration/mode, asset roles, planning status, locks). `get_production_plan` reconciles each item with the live Cockpit read model — execution state is derived, never copied into the plan. Agent `save_production_plan` merges by `shotId`, uses `baseRevision` optimistic concurrency (`409 stale_plan`), and **never overwrites `locked` or `userEditedFields`**; user edits through `update_production_plan_item` are protected from later agent merges. Approving a plan snapshots each item's Shot fingerprint, Prompt id, reference signature and production signature as short content hashes, keeping 60-item plans compact. Auto-managed character/scene entity bindings are baselined through their image asset ids, so normal Ref2VA prompt preparation does not produce a false stale signal; replacing the entity image does. If the Shot, duration, references or an existing Prompt changes afterwards, `get_production_plan` reports `staleFields` and the row's execution state becomes `stale`; an old approved plan is never executed over the newer edit. Any save starts a new draft revision, so edit then re-approve. The web Production page hosts the same three workflows in the **Agent Workbench** panel (plan table / impact / history with one-click undo).
 
-A 60-shot partial-completion change-management E2E (`scripts/reliability/mv-change-e2e.mjs`) and a real-browser CDP E2E (`scripts/reliability/browser-e2e.mjs`) exercise these flows; see `docs/agent-change-management-report.md` for measured results.
-- `get_shot_composer`, `save_shot_composer`, `export_shot_composer`
-- `get_canvas_graph` (read-only Studio node/edge projection for the active episode)
-- `list_reference_bindings`, `create_reference_binding`
-- `build_context_package`, `parse_director_plan`, `apply_director_plan`
-- `compile_prompt`, `import_prompt`, `create_revision_prompt`
-- `review_take`, `run_preflight`, `submit_render`, `inspect_render_jobs`, `wait_render_job`, `inspect_jobs`
-- `get_runninghub_config`, `set_runninghub_region`
-- `configure_runninghub_video_profile`, `detect_runninghub_video_nodes`
-- `configure_runninghub_storyboard_profile`, `detect_runninghub_storyboard_nodes`
-
-`run_preflight` performs checks only. It cannot submit a render.
+A 60-shot partial-completion change-management E2E (`scripts/reliability/mv-change-e2e.mjs`) and a real-browser CDP E2E (`scripts/reliability/browser-e2e.mjs`) exercise these flows.
 
 ## Cross-project reuse library
 

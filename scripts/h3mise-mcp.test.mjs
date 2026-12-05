@@ -274,7 +274,18 @@ test('MCP exposes agent inference and compact render tracking without paid calls
     assert.equal(undoBody.body.dryRun, true);
     const beforePaidRemake = paths.length;
     assert.equal((await call('remake_shots', { providerId: 'runninghub' })).isError, true);
-    assert.equal(paths.length, beforePaidRemake, 'unconfirmed paid remake never reaches HTTP');
+    assert.equal((await call('remake_shots', { providerId: 'runninghub', confirmPaid: true })).isError, true);
+    assert.equal((await call('remake_shots', { providerId: 'runninghub', confirmPaid: true, shotIds: ['s1', 's2'], expectedJobs: 1 })).isError, true);
+    assert.equal(paths.length, beforePaidRemake, 'unconfirmed or mismatched paid remake never reaches HTTP');
+    const paidRemake = await call('remake_shots', { providerId: 'runninghub', confirmPaid: true, shotIds: ['s1', 's1'], expectedJobs: 1 });
+    assert.ok(!paidRemake.isError);
+    const paidRemakeBody = bodies.filter((b) => b.method === 'POST' && b.url === '/api/agent/remake').at(-1);
+    assert.equal(paidRemakeBody.body.confirmPaid, true);
+    assert.equal(paidRemakeBody.body.expectedJobs, 1);
+    assert.deepEqual(paidRemakeBody.body.shotIds, ['s1']);
+    await call('remake_shots', { shotIds: ['s1'] });
+    const defaultProviderRemakeBody = bodies.filter((b) => b.method === 'POST' && b.url === '/api/agent/remake').at(-1);
+    assert.equal(defaultProviderRemakeBody.body.providerId, undefined, 'omitted providerId defers to server default rather than forcing mock');
 
     // --- Cross-project library tools -------------------------------------
     await call('search_library', { query: 'Lin', kind: 'character' });
@@ -294,6 +305,69 @@ test('MCP exposes agent inference and compact render tracking without paid calls
     assert.ok(paths.includes('PATCH /api/library/lib-003'));
     await call('delete_library_item', { itemId: 'lib-004' });
     assert.ok(paths.includes('DELETE /api/library/lib-004'));
+
+    // --- Fast declarative sync, pipeline, TSV/actionable, and h3mise_call ---
+    await call('get_production_cockpit', { format: 'tsv', onlyActionable: true });
+    assert.ok(paths.some((p) => p.includes('GET /api/agent/cockpit?') && p.includes('format=tsv') && p.includes('onlyActionable=1')));
+    await call('get_impact_analysis', { format: 'tsv', onlyActionable: true });
+    assert.ok(paths.some((p) => p.includes('GET /api/agent/impact?') && p.includes('format=tsv') && p.includes('onlyActionable=1')));
+    await call('prepare_render_batch', { providerId: 'mock', shotIds: ['s1'] });
+    const prepBody = bodies.filter((b) => b.method === 'POST' && b.url === '/api/render/batch/prepare').at(-1);
+    assert.deepEqual(prepBody.body.shotIds, ['s1']);
+    await call('sync_project_spec', { beats: [{ title: 'B1' }], createMissingShots: true });
+    assert.ok(paths.includes('POST /api/agent/sync'));
+    await call('run_agent_pipeline', { steps: [{ op: 'quick_build_timeline' }] });
+    assert.ok(paths.includes('POST /api/agent/pipeline'));
+    const disc = await call('h3mise_call', { discover: 'library' });
+    assert.ok(!disc.isError && disc.content[0].text.includes('search_library'));
+    const dyn = await call('h3mise_call', { tool: 'get_library_item', args: { itemId: 'lib-099' } });
+    assert.ok(!dyn.isError);
+    assert.ok(paths.includes('GET /api/library/lib-099'));
+  } finally {
+    lines.close(); child.kill(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('MCP compact profile exposes 10 core tools plus h3mise_call dynamic dispatch', async () => {
+  const paths = [];
+  const server = createServer((req, res) => {
+    paths.push(req.method + ' ' + req.url);
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/api/session') {
+      res.setHeader('Set-Cookie', 'h3mise_session=test'); res.end('{}'); return;
+    }
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const child = spawn(process.execPath, ['tools/h3mise-mcp.mjs'], {
+    env: { ...process.env, H3MISE_API_URL: `http://127.0.0.1:${port}`, H3MISE_MCP_PROFILE: 'compact' },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  const lines = createInterface({ input: child.stdout });
+  const pending = new Map();
+  lines.on('line', (line) => {
+    const msg = JSON.parse(line);
+    const fn = pending.get(msg.id);
+    if (fn) { pending.delete(msg.id); fn(msg); }
+  });
+  let seq = 1;
+  const send = (method, params) => new Promise((resolve) => {
+    const id = seq++;
+    pending.set(id, resolve);
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+  });
+  try {
+    await send('initialize', { protocolVersion: '2024-11-05', clientInfo: { name: 't', version: '1' } });
+    const list = await send('tools/list', {});
+    const names = list.result.tools.map((t) => t.name);
+    assert.equal(names.length, 10, `compact profile should expose 10 tools, got ${names.length}: ${names.join(', ')}`);
+    assert.ok(names.includes('sync_project_spec'));
+    assert.ok(names.includes('run_agent_pipeline'));
+    assert.ok(names.includes('h3mise_call'));
+    const res = await send('tools/call', { name: 'h3mise_call', arguments: { tool: 'list_projects', args: {} } });
+    assert.ok(!res.result.isError);
+    assert.ok(paths.includes('GET /api/projects'));
   } finally {
     lines.close(); child.kill(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve));
   }

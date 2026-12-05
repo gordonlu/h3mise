@@ -65,4 +65,4 @@ node scripts/reliability/report.mjs \
   --output artifacts/reliability/comparison.md
 ```
 
-See [Agent MCP](agent-mcp.md) for the caller workflow and the [Chinese detailed report](render-reliability-report.md) for the historical baseline and measured results. Mock results do not establish an external Provider SLA or exactly-once behavior when a Provider accepted a task but its task ID was lost before persistence.
+See [Agent MCP](agent-mcp.md) for the caller workflow. Mock results do not establish an external Provider SLA or exactly-once behavior when a Provider accepted a task but its task ID was lost before persistence.

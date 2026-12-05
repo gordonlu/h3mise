@@ -2,7 +2,7 @@
 import { computed } from 'vue';
 import type { NodeProps } from '@vue-flow/core';
 import type { CanvasNode, TakesNodeData } from '@h3mise/shared';
-import { fileUrl, takeVideoUrl } from '../../api/client';
+import { fileThumbUrl, takeVideoUrl } from '../../api/client';
 import { t } from '../../stores/locale';
 import BaseNode from './BaseNode.vue';
 import HoverPreview from './HoverPreview.vue';
@@ -27,7 +27,7 @@ const status = computed(() =>
     <div class="hf-take-row">
       <div v-for="take in shown" :key="take.id" class="hf-take" :class="`t-${take.status}`">
         <HoverPreview
-          :thumb="take.posterPath ? fileUrl(take.posterPath) : null"
+          :thumb="take.posterPath ? fileThumbUrl(take.posterPath, 160) : null"
           :video="takeVideoUrl(take.id)"
           :enabled="lod !== 'overview'"
           media-class="hf-take-media"

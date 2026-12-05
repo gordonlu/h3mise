@@ -47,12 +47,18 @@ class ScriptedProvider implements VideoProvider {
   activePolls = 0;
   maxActivePolls = 0;
   submitGate: Promise<void> | null = null;
+  uploadGate: Promise<void> | null = null;
+  uploadsStarted = 0;
   statusGate: Promise<void> | null = null;
   statusScript: Array<RenderStatus | Error> = [];
   onSubmit: ((providerTaskId: string) => void) | null = null;
 
   async capabilities() { return { supportedModes: ['t2va' as const] }; }
-  async uploadAsset() { return { providerRef: 'unused' }; }
+  async uploadAsset() {
+    this.uploadsStarted += 1;
+    if (this.uploadGate) await this.uploadGate;
+    return { providerRef: 'uploaded-ref' };
+  }
   async submit(): Promise<RenderJobHandle> {
     const providerTaskId = `remote-${this.submits.length + 1}`;
     this.submits.push(providerTaskId);
@@ -374,6 +380,50 @@ test('ambiguous submit is never auto-retried; an explicit actor retry is measure
     t.diagnostic(JSON.stringify({ metric: 'ambiguous_submit', automatic_resubmits: 0,
       provider_accepts_after_explicit_actor_retry: 2, limitation: 'remote outcome requires manual reconciliation' }));
   } finally {
+    const ids = p.db.all<{ id: string }>('SELECT id FROM render_jobs').map((row) => row.id);
+    await stopJobs(queue, p.meta.id, ids);
+  }
+});
+
+test('cancelling during UPLOADING prevents provider.submit and immediate retry submits only once', async () => {
+  const { root, store } = await makeStore('reliability-cancel-uploading');
+  roots.push(root);
+  const p = await makeProject(store, 'cancel-uploading');
+  const { shotId, promptVersionId } = makeShotWithPrompt(p);
+  advanceTo(p, shotId, 'PREFLIGHT_READY');
+  const now = new Date().toISOString();
+  p.db.run(
+    `INSERT INTO media_assets (id, kind, file_name, mime_type, size_bytes, source, label, created_at)
+     VALUES ('media-up-1', 'image', 'assets/ref.png', 'image/png', 1, 'import', 'ref', ?)`,
+    [now],
+  );
+  const provider = new ScriptedProvider();
+  const uploadGate = deferred<void>();
+  provider.uploadGate = uploadGate.promise;
+  const queue = queueFor(store, provider, 2, 1_000);
+  const req = {
+    ...REQUEST(promptVersionId),
+    references: [{ bindingId: 'bind-1', assetId: 'media-up-1', kind: 'image' as const }],
+  };
+  const job = queue.submit({
+    projectId: p.meta.id, shotId, promptVersionId, provider: provider.id,
+    request: req, intentHash: 'cancel-uploading-intent',
+  });
+  try {
+    await waitFor(() => provider.uploadsStarted === 1);
+    assert.equal(p.db.get<{ status: string }>('SELECT status FROM render_jobs WHERE id = ?', [job.id])?.status, 'UPLOADING');
+    await queue.cancel(job.id, p.meta.id);
+    // Immediately retry while the cancelled job's upload is still awaiting.
+    provider.uploadGate = null;
+    await queue.retry(job.id, p.meta.id);
+    uploadGate.resolve();
+    await waitFor(() => provider.submits.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.equal(provider.submits.length, 1, 'cancelled UPLOADING job must not fall through into provider.submit()');
+    assert.equal(p.db.get<{ status: string }>('SELECT status FROM render_jobs WHERE id = ?', [job.id])?.status, 'CANCELLED');
+    assert.equal(p.db.get<{ provider_task_id: string | null }>('SELECT provider_task_id FROM render_jobs WHERE id = ?', [job.id])?.provider_task_id, null);
+  } finally {
+    uploadGate.resolve();
     const ids = p.db.all<{ id: string }>('SELECT id FROM render_jobs').map((row) => row.id);
     await stopJobs(queue, p.meta.id, ids);
   }

@@ -198,9 +198,18 @@ export async function undoChangeSet(p: ProjectContext, changeSetId: string, opti
   const original = getChangeSet(p, changeSetId);
   if (!original) throw new Error(`change set not found: ${changeSetId}`);
 
-  // Idempotency: an applied undo already recorded for this changeset.
-  if (!options.dryRun) {
-    const existingUndo = listChangeSets(p, 200).find((cs) => cs.undoOfId === original.id && cs.status !== 'reverted');
+  const hasPendingConflicts = original.status === 'partially_reverted'
+    && original.items.some((item) => item.undoStatus === 'skipped_conflict');
+  const retryConflicts = Boolean(options.force && hasPendingConflicts);
+
+  // Idempotency: an applied undo already recorded for this changeset, unless
+  // the caller explicitly passes force=true to resolve skipped_conflict items
+  // left behind by an earlier conservative undo.
+  if (!options.dryRun && !retryConflicts) {
+    const existingUndo = p.db.get<{ id: string }>(
+      "SELECT id FROM change_sets WHERE undo_of_id = ? AND status != 'reverted' ORDER BY created_at DESC, id DESC LIMIT 1",
+      [original.id],
+    );
     if (existingUndo) {
       return summarizeStoredUndo(p, original, existingUndo.id, false);
     }
@@ -214,6 +223,16 @@ export async function undoChangeSet(p: ProjectContext, changeSetId: string, opti
   const items = [...original.items].reverse();
 
   for (const item of items) {
+    if (retryConflicts && item.undoStatus && item.undoStatus !== 'skipped_conflict') {
+      reports.push({
+        entityType: item.entityType,
+        entityId: item.entityId,
+        label: item.label,
+        status: item.undoStatus,
+        message: item.undoMessage ?? '',
+      });
+      continue;
+    }
     const report = await applyInverseItem(p, item, options, inverseItems);
     reports.push(report);
     // Persist the per-item outcome onto the original journal entry.
@@ -223,10 +242,11 @@ export async function undoChangeSet(p: ProjectContext, changeSetId: string, opti
 
   const revertedCount = reports.filter((r) => r.status === 'reverted').length;
   const skippedCount = reports.filter((r) => r.status.startsWith('skipped')).length;
+  const failedCount = reports.filter((r) => r.status === 'failed').length;
   const preservedCount = reports.filter((r) => r.status === 'preserved').length;
   const anyRevert = revertedCount > 0;
-  const allOk = skippedCount === 0;
-  const status: ChangeSet['status'] = !anyRevert && preservedCount === reports.length ? 'reverted' : allOk ? 'reverted' : 'partially_reverted';
+  const allOk = skippedCount === 0 && failedCount === 0;
+  const status: ChangeSet['status'] = !anyRevert && preservedCount === reports.length && allOk ? 'reverted' : allOk ? 'reverted' : 'partially_reverted';
 
   if (options.dryRun) {
     return {
@@ -306,13 +326,17 @@ async function applyInverseItem(
         }
         if (dry) return report('reverted', '预览：将恢复镜头字段到操作前的值。');
         const patch = shotRestorePatch(item.before);
-        shotsMod.updateShot(p, item.entityId, patch);
+        const restored = shotsMod.updateShot(p, item.entityId, patch);
+        assetsMod.ensureShotEntityImageBindings(p, restored);
         inverseItems.push({ ...item, action: 'update', before: item.after, after: item.before, undoStatus: 'reverted' });
         return report('reverted', '镜头字段已恢复到操作前。');
       }
 
       // ---- Created shots (only when no generated work) ------------------
       case 'shot:create': {
+        if (!p.db.get<{ id: string }>('SELECT id FROM shots WHERE id = ?', [item.entityId])) {
+          return report('reverted', '镜头已不存在，视为已撤销。');
+        }
         const work = shotHasGeneratedWork(p, item.entityId);
         if (work.takes > 0 || work.jobs > 0) {
           return report('skipped_dependency', `镜头已有 ${work.takes} 个 Take、${work.jobs} 个渲染任务；为保留生成成果未删除，可在镜头页单独处理。`);
@@ -338,7 +362,7 @@ async function applyInverseItem(
         const before = item.before as Record<string, unknown> | undefined;
         if (!before) return report('failed', '缺少删除前快照，无法恢复 Beat。');
         if (dry) return report('reverted', '预览：将按快照恢复被删 Beat。');
-        insertRowFromSnapshot(p, 'story_beats', item.entityId, before);
+        restoreBeatSnapshot(p, item.entityId, before);
         inverseItems.push({ ...item, action: 'create', undoStatus: 'reverted' });
         return report('reverted', '已按快照恢复 Beat。');
       }
@@ -378,19 +402,31 @@ async function applyInverseItem(
         const shotId = item.entityId;
         const beforeTakeId = (item.before as { takeId?: string | null } | null)?.takeId ?? null;
         const afterTakeId = (item.after as { takeId?: string | null } | null)?.takeId ?? null;
-        const currentSelected = takesMod.listTakes(p, shotId).find((take) => take.status === 'selected');
-        if (afterTakeId && currentSelected && currentSelected.id !== afterTakeId && !options.force) {
-          return report('skipped_conflict', `该镜头选片在操作后又被改为 ${currentSelected.id}；为避免覆盖已跳过，可强制撤销。`);
+        const takes = takesMod.listTakes(p, shotId);
+        const currentSelected = takes.find((take) => take.status === 'selected') ?? null;
+        const currentId = currentSelected?.id ?? null;
+        if (afterTakeId !== currentId && !options.force) {
+          return report('skipped_conflict', `该镜头选片在操作后又被改为 ${currentId ?? '未选择'}；为避免覆盖已跳过，可强制撤销。`);
+        }
+        if (beforeTakeId && !takes.some((take) => take.id === beforeTakeId)) {
+          return report('skipped_dependency', `原选中 Take（${beforeTakeId}）已不存在，无法恢复选择。`);
         }
         if (dry) return report('reverted', beforeTakeId ? '预览：将恢复原选中 Take。' : '预览：将取消该镜头选择（Take 保留为候选）。');
         if (beforeTakeId) {
           takesMod.selectTake(p, beforeTakeId);
+          timelineMod.invalidateShotClips(p, shotId);
+          shotsMod.resolveDependentsAfterSelection(p, shotId);
         } else {
           p.db.run("UPDATE takes SET status = 'candidate' WHERE shot_id = ? AND status = 'selected'", [shotId]);
+          const shotRow = p.db.get<{ status: string }>('SELECT status FROM shots WHERE id = ?', [shotId]);
+          if (shotRow && ['SELECTED', 'CONTINUITY_COMMITTED', 'LOCKED'].includes(shotRow.status)) {
+            const fallbackStatus = takes.some((take) => take.status !== 'rejected') ? 'HAS_TAKES' : 'PREFLIGHT_READY';
+            p.db.run('UPDATE shots SET status = ?, updated_at = ? WHERE id = ?', [fallbackStatus, new Date().toISOString(), shotId]);
+          }
           timelineMod.invalidateShotClips(p, shotId);
           shotsMod.resolveDependentsAfterSelection(p, shotId);
         }
-        inverseItems.push({ ...item, undoStatus: 'reverted' });
+        inverseItems.push({ ...item, before: item.after, after: item.before, undoStatus: 'reverted' });
         return report('reverted', beforeTakeId ? `已恢复选中 ${beforeTakeId}。` : '已取消选择，Take 仍保留在候选列表。');
       }
 
@@ -404,14 +440,40 @@ async function applyInverseItem(
       }
       case 'timelineClip:delete': {
         if (clipExists(p, item.entityId)) return report('reverted', '片段仍存在，无需恢复。');
-        const before = item.before as { shotId?: string; takeId?: string; trimIn?: number; trimOut?: number | null } | undefined;
+        const before = item.before as {
+          shotId?: string; takeId?: string; order?: number; trimIn?: number; trimOut?: number | null;
+          transition?: import('@h3mise/shared').TimelineClip['transition'];
+          transitionDuration?: number;
+          look?: import('@h3mise/shared').TimelineClip['look'];
+          audio?: import('@h3mise/shared').TimelineClip['audio'];
+        } | undefined;
         if (!before?.shotId || !before?.takeId) return report('failed', '缺少片段快照，无法恢复。');
+        const targetTake = takesMod.listTakes(p, before.shotId).find((take) => take.id === before.takeId);
+        if (!targetTake || targetTake.status !== 'selected') {
+          return report('skipped_dependency', `片段引用的 Take（${before.takeId}）当前不是选中状态，无法直接恢复到时间线。`);
+        }
         if (dry) return report('reverted', '预览：将按快照把片段重新加入时间线。');
-        const clip = timelineMod.addClip(p, {
+        let clip = timelineMod.addClip(p, {
           shotId: before.shotId, takeId: before.takeId,
           ...(before.trimIn !== undefined ? { trimIn: before.trimIn } : {}),
           ...(before.trimOut !== undefined ? { trimOut: before.trimOut } : {}),
         });
+        if (before.transition !== undefined || before.transitionDuration !== undefined || before.look !== undefined || before.audio !== undefined) {
+          clip = timelineMod.updateClip(p, clip.id, {
+            ...(before.transition !== undefined ? { transition: before.transition } : {}),
+            ...(before.transitionDuration !== undefined ? { transitionDuration: before.transitionDuration } : {}),
+            ...(before.look !== undefined ? { look: before.look } : {}),
+            ...(before.audio !== undefined ? { audio: before.audio } : {}),
+          });
+        }
+        if (typeof before.order === 'number' && Number.isFinite(before.order)) {
+          const all = timelineMod.getTimeline(p).clips;
+          const withoutNew = all.filter((c) => c.id !== clip.id).map((c) => c.id);
+          const insertAt = Math.max(0, Math.min(withoutNew.length, Math.round(before.order) - 1));
+          withoutNew.splice(insertAt, 0, clip.id);
+          timelineMod.reorderClips(p, withoutNew);
+          clip = timelineMod.getTimeline(p).clips.find((c) => c.id === clip.id) ?? clip;
+        }
         inverseItems.push({ ...item, action: 'create', entityId: clip.id, after: clip, undoStatus: 'reverted' });
         return report('reverted', `已恢复时间线片段（新 ID ${clip.id}）。`);
       }
@@ -424,12 +486,37 @@ async function applyInverseItem(
   }
 }
 
-/** Best-effort raw row restore for simple snapshot tables (beats). */
-function insertRowFromSnapshot(p: ProjectContext, table: string, id: string, snapshot: Record<string, unknown>): void {
-  const columns = p.db.all<{ name: string }>(`PRAGMA table_info(${table})`).map((row) => row.name);
-  const keys = Object.keys(snapshot).filter((key) => columns.includes(key));
-  if (!keys.includes('id')) keys.unshift('id');
-  const values = keys.map((key) => (key === 'id' ? id : (snapshot as Record<string, unknown>)[key]));
-  const placeholders = keys.map(() => '?').join(',');
-  p.db.run(`INSERT OR REPLACE INTO ${table} (${keys.join(',')}) VALUES (${placeholders})`, values);
+/** Restore a deleted StoryBeat snapshot supporting both camelCase StoryBeat
+ * domain objects and snake_case SQLite rows. */
+function restoreBeatSnapshot(p: ProjectContext, id: string, snapshot: Record<string, unknown>): void {
+  const now = new Date().toISOString();
+  const storyId = String(snapshot.story_id ?? snapshot.storyId ?? storyMod.activeEpisodeId(p));
+  const sequenceId = (snapshot.sequence_id ?? snapshot.sequenceId ?? null) as string | null;
+  const maxOrd = p.db.get<{ m: number }>('SELECT COALESCE(MAX(ord), 0) + 1 AS m FROM story_beats WHERE story_id = ?', [storyId])?.m ?? 1;
+  const ord = Number(snapshot.ord ?? snapshot.order ?? maxOrd);
+  const title = String(snapshot.title ?? 'Restored Beat');
+  const category = String(snapshot.category ?? 'rising_action');
+  const summary = String(snapshot.summary ?? '');
+  const location = (snapshot.location ?? null) as string | null;
+  const timeOfDay = (snapshot.time_of_day ?? snapshot.timeOfDay ?? null) as string | null;
+  const weather = (snapshot.weather ?? null) as string | null;
+  const charactersJson = typeof snapshot.characters_json === 'string'
+    ? snapshot.characters_json
+    : JSON.stringify(Array.isArray(snapshot.characters) ? snapshot.characters : []);
+  const stateChange = String(snapshot.state_change ?? snapshot.stateChange ?? '');
+  const notes = String(snapshot.notes ?? '');
+  const durationSeconds = Number(snapshot.duration_seconds ?? snapshot.durationSeconds ?? 4);
+  const createdAt = String(snapshot.created_at ?? snapshot.createdAt ?? now);
+  const updatedAt = String(snapshot.updated_at ?? snapshot.updatedAt ?? now);
+  p.db.run(
+    `INSERT OR REPLACE INTO story_beats
+      (id, story_id, sequence_id, ord, title, category, summary, location, time_of_day, weather,
+       characters_json, state_change, notes, duration_seconds, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      id, storyId, sequenceId, Number.isFinite(ord) ? ord : maxOrd, title, category, summary,
+      location, timeOfDay, weather, charactersJson, stateChange, notes,
+      Number.isFinite(durationSeconds) ? durationSeconds : 4, createdAt, updatedAt,
+    ],
+  );
 }

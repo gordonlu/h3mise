@@ -10,6 +10,7 @@ import type {
 } from '@h3mise/shared';
 import type { RenderJobHandle, RenderRequestInput, RenderResult, RenderStatus, UploadedAsset, VideoProvider } from './types.js';
 import { ProviderError } from './types.js';
+import { stripInternalDialogueAttributes } from '../modules/prompt-lint.js';
 
 interface ComfyOutputFile {
   filename: string;
@@ -114,7 +115,7 @@ export class ComfyUiProvider implements VideoProvider {
   buildWorkflow(request: RenderRequestInput): ComfyUiWorkflowProfile['workflow'] {
     const workflow = structuredClone(this.profile.workflow);
     const inputs = this.profile.inputs;
-    this.setInput(workflow, inputs.prompt, request.prompt);
+    this.setInput(workflow, inputs.prompt, stripInternalDialogueAttributes(request.prompt));
     this.setInput(workflow, inputs.mode, request.mode);
     this.setInput(workflow, inputs.duration, request.durationSeconds);
     this.setInput(workflow, inputs.aspectRatio, request.aspectRatio || request.resolution || '');

@@ -140,4 +140,14 @@ test('scanProjectsDir relocates moved/copied homes without duplicate projects', 
   // A second scan is idempotent once absolute paths match.
   await store.scanProjectsDir();
   assert.equal(registry.all('SELECT id FROM projects').length, 2);
+
+  // A backup copy inside projects/ sharing the same -<8hex> suffix must NEVER
+  // hijack the live registered project while the original folder still exists.
+  const backupFolder = `backup-copy-${stableId.slice(5)}.h3studio`;
+  mkdirSync(join(projectsDir, backupFolder), { recursive: true });
+  writeFileSync(join(projectsDir, backupFolder, 'project.json'), JSON.stringify({ title: 'Backup Copy' }));
+  await store.scanProjectsDir();
+  const afterBackup = registry.all<{ id: string; dir_path: string }>('SELECT id, dir_path FROM projects ORDER BY id');
+  assert.equal(afterBackup.length, 3, 'backup folder registers as a separate project instead of overwriting the live one');
+  assert.equal(afterBackup.find((r) => r.id === stableId)?.dir_path, moved.dir_path, 'live project dir_path stays intact');
 });

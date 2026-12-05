@@ -5,10 +5,17 @@
 // existing REST endpoints the MCP tools use; this is a view + thin actions,
 // not a second production system.
 import { computed, onMounted, ref } from 'vue';
+import type { VideoProviderId } from '@h3mise/shared';
 import { get, post, patch } from '../api/client';
+import { usePaidAction } from '../composables/usePaidAction';
 
 interface AnyRecord { [key: string]: any }
 
+const props = defineProps<{
+  providerId?: VideoProviderId;
+  providerName?: string;
+  megapixels?: number;
+}>();
 const emit = defineEmits<{ (e: 'changed'): void }>();
 
 type Tab = 'plan' | 'impact' | 'history';
@@ -76,16 +83,24 @@ async function loadPlan() {
   plan.value = data.plan;
 }
 async function loadImpact() {
-  impact.value = await get<AnyRecord>('/api/agent/impact');
+  try {
+    impact.value = await get<AnyRecord>('/api/agent/impact');
+  } catch (error) {
+    notify('err', error instanceof Error ? error.message : String(error));
+  }
 }
 async function loadHistory() {
-  const data = await get<{ changes: AnyRecord[] }>('/api/agent/changes?limit=200');
-  changes.value = data.changes ?? [];
+  try {
+    const data = await get<{ changes: AnyRecord[] }>('/api/agent/changes?limit=200');
+    changes.value = data.changes ?? [];
+  } catch (error) {
+    notify('err', error instanceof Error ? error.message : String(error));
+  }
 }
 async function loadAll() {
   loading.value = true;
   try {
-    await Promise.all([loadPlan(), loadImpact().catch(() => {}), loadHistory()]);
+    await Promise.all([loadPlan(), loadImpact(), loadHistory()]);
   } catch (error) {
     notify('err', error instanceof Error ? error.message : String(error));
   } finally {
@@ -102,9 +117,22 @@ async function saveItem(shotId: string, body: AnyRecord) {
     emit('changed');
   } catch (error) {
     notify('err', error instanceof Error ? error.message : String(error));
+    await loadPlan().catch(() => {});
   } finally {
     busy.value = '';
   }
+}
+
+function onDurationChange(shotId: string, event: Event) {
+  const input = event.target as HTMLInputElement;
+  const val = Number(input.value);
+  if (!Number.isFinite(val) || val < 1 || val > 15) {
+    notify('err', '镜头时长需在 1 到 15 秒之间。');
+    const existing = planItems.value.find((item) => item.shotId === shotId);
+    if (existing) input.value = String(existing.plannedDurationSeconds);
+    return;
+  }
+  void saveItem(shotId, { plannedDurationSeconds: val });
 }
 
 async function approvePlan() {
@@ -121,17 +149,41 @@ async function approvePlan() {
 }
 
 async function runRemake() {
-  busy.value = 'remake';
-  try {
-    const result = await post<AnyRecord>('/api/agent/remake', {});
-    notify('ok', `已局部重做 ${result.submittedCount ?? 0} 个过时镜头（跳过 ${result.skippedCount ?? 0}）。旧 Take 均保留。`);
-    await loadImpact();
-    emit('changed');
-  } catch (error) {
-    notify('err', error instanceof Error ? error.message : String(error));
-  } finally {
-    busy.value = '';
+  const targetIds: string[] = Array.isArray(impact.value?.remakeShotIds) ? [...new Set(impact.value.remakeShotIds.map(String))] : [];
+  if (!targetIds.length) return;
+  const effectiveProvider: VideoProviderId = props.providerId ?? 'mock';
+  const execute = async (confirmPaid: boolean) => {
+    busy.value = 'remake';
+    try {
+      const result = await post<AnyRecord>('/api/agent/remake', {
+        shotIds: targetIds,
+        providerId: effectiveProvider,
+        ...(props.megapixels !== undefined ? { megapixels: props.megapixels } : {}),
+        ...(confirmPaid ? { confirmPaid: true, expectedJobs: targetIds.length } : {}),
+      });
+      notify('ok', `已局部重做 ${result.submittedCount ?? 0} 个过时镜头（跳过 ${result.skippedCount ?? 0}）。旧 Take 均保留。`);
+      await Promise.all([loadImpact(), loadPlan(), loadHistory()]);
+      emit('changed');
+    } catch (error) {
+      notify('err', error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.value = '';
+    }
+  };
+  if (effectiveProvider === 'mock') {
+    await execute(false);
+    return;
   }
+  const paid = usePaidAction();
+  await paid.confirm(
+    {
+      title: '局部重做过时镜头',
+      providerName: props.providerName ?? effectiveProvider,
+      mock: false,
+      taskCount: targetIds.length,
+    },
+    () => execute(true),
+  );
 }
 
 function formatUndoReport(report: AnyRecord): string {
@@ -141,14 +193,32 @@ function formatUndoReport(report: AnyRecord): string {
   return parts.join('，') + '。';
 }
 
+function hasSkippedConflict(cs: AnyRecord): boolean {
+  return Array.isArray(cs.items) && cs.items.some((i: AnyRecord) => i.undoStatus === 'skipped_conflict');
+}
+
 async function undoChange(cs: AnyRecord, force = false) {
   busy.value = cs.id;
   try {
-    let report = await post<AnyRecord>(`/api/agent/changes/${encodeURIComponent(cs.id)}/undo`, { force });
-    const hasConflict = (report.items ?? []).some((i: AnyRecord) => i.status === 'skipped_conflict');
-    if (!force && hasConflict && window.confirm('部分实体在该操作后又被修改，已跳过冲突项。是否强制撤销（可能覆盖之后的手动修改）？')) {
-      report = await post<AnyRecord>(`/api/agent/changes/${encodeURIComponent(cs.id)}/undo`, { force: true });
+    let applyForce = force;
+    if (force) {
+      if (!window.confirm('是否强制撤销此前跳过的冲突项（可能覆盖之后的手动修改）？')) return;
+    } else {
+      // Dry-run first so conflict confirmation happens BEFORE writing any
+      // undo record or marking the original ChangeSet partially_reverted.
+      const preview = await post<AnyRecord>(`/api/agent/changes/${encodeURIComponent(cs.id)}/undo`, { dryRun: true, force: false });
+      const hasConflict = (preview.items ?? []).some((i: AnyRecord) => i.status === 'skipped_conflict');
+      if (hasConflict) {
+        const confirmForce = window.confirm('部分实体在该操作后又被修改。点击「确定」强制撤销（可能覆盖之后的手动修改）；点击「取消」则仅撤销无冲突项。');
+        if (confirmForce) {
+          applyForce = true;
+        } else if (!preview.revertedCount && !preview.preservedCount) {
+          notify('info', '已取消撤销：冲突项均已保留，未修改任何内容。');
+          return;
+        }
+      }
     }
+    const report = await post<AnyRecord>(`/api/agent/changes/${encodeURIComponent(cs.id)}/undo`, { force: applyForce });
     notify(report.skippedCount ? 'info' : 'ok', formatUndoReport(report));
     await loadAll();
     emit('changed');
@@ -181,9 +251,9 @@ onMounted(loadAll);
         <p class="muted">审阅和调整 Agent 的批量成果；所有变更都有记录，可安全撤销，渲染任务与已生成 Take 不会被撤销删除。</p>
       </div>
       <div class="wb-tabs" role="tablist">
-        <button :class="{ active: tab === 'plan' }" data-testid="wb-tab-plan" @click="tab = 'plan'">制作计划</button>
-        <button :class="{ active: tab === 'impact' }" data-testid="wb-tab-impact" @click="tab = 'impact'; loadImpact()">影响分析</button>
-        <button :class="{ active: tab === 'history' }" data-testid="wb-tab-history" @click="tab = 'history'; loadHistory()">变更记录</button>
+        <button role="tab" :aria-selected="tab === 'plan'" :class="{ active: tab === 'plan' }" data-testid="wb-tab-plan" @click="tab = 'plan'">制作计划</button>
+        <button role="tab" :aria-selected="tab === 'impact'" :class="{ active: tab === 'impact' }" data-testid="wb-tab-impact" @click="tab = 'impact'; loadImpact()">影响分析</button>
+        <button role="tab" :aria-selected="tab === 'history'" :class="{ active: tab === 'history' }" data-testid="wb-tab-history" @click="tab = 'history'; loadHistory()">变更记录</button>
       </div>
     </div>
 
@@ -212,7 +282,7 @@ onMounted(loadAll);
           <span>
             <input class="wb-input tiny" type="number" min="1" max="15" step="0.5" :value="item.plannedDurationSeconds"
                    data-testid="plan-duration" :disabled="busy === `item:${item.shotId}`"
-                   @change="saveItem(item.shotId, { plannedDurationSeconds: Number(($event.target as HTMLInputElement).value) })" />
+                   @change="onDurationChange(item.shotId, $event)" />
           </span>
           <span class="mono">{{ item.h3Mode || '—' }}</span>
           <span>
@@ -291,6 +361,8 @@ onMounted(loadAll);
             <span class="wb-change-status" :data-status="cs.status">{{ cs.status === 'applied' ? '已应用' : cs.status === 'reverted' ? '已撤销' : '部分撤销' }}</span>
             <button v-if="cs.undoable && cs.status === 'applied'" class="wb-btn tiny danger" data-testid="undo-change"
                     :disabled="busy === cs.id" @click.stop="undoChange(cs)">撤销</button>
+            <button v-else-if="cs.undoable && cs.status === 'partially_reverted' && hasSkippedConflict(cs)" class="wb-btn tiny danger" data-testid="force-undo-change"
+                    :disabled="busy === cs.id" @click.stop="undoChange(cs, true)">强制撤销</button>
             <span v-else-if="cs.undoable" class="wb-no-undo" data-testid="undo-done">{{ cs.status === 'reverted' ? '已回滚' : '部分回滚' }}</span>
             <span v-else class="wb-no-undo" title="调用类操作（渲染/导出/计划版本）保留记录，不做回滚">不可撤销</span>
           </div>
@@ -347,6 +419,8 @@ onMounted(loadAll);
 .wb-chip { padding: 3px 9px; border-radius: 999px; font-size: 11px; background: var(--bg-subtle); color: var(--text-2); }
 .wb-table { border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
 .wb-row { display: grid; grid-template-columns: 34px minmax(180px,1.6fr) 86px 70px 104px minmax(120px,.9fr) 120px; gap: 10px; align-items: center; padding: 8px 12px; border-top: 1px solid var(--line); font-size: 12px; }
+[data-testid='impact-table'] .wb-row-head,
+.impact-row { grid-template-columns: 34px minmax(180px,1.4fr) 110px minmax(220px,2fr); }
 .wb-row:first-child { border-top: 0; }
 .wb-row-head { background: var(--bg-subtle); color: var(--text-3); font-size: 10px; text-transform: uppercase; letter-spacing: .08em; }
 .wb-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -380,6 +454,8 @@ onMounted(loadAll);
 @media (max-width: 1080px) {
   .wb-row { grid-template-columns: 28px 1.4fr 70px 60px 96px; }
   .wb-row > span:nth-child(6), .wb-row > span:nth-child(7) { display: none; }
+  [data-testid='impact-table'] .wb-row-head,
+  .impact-row { grid-template-columns: 28px minmax(140px,1.2fr) 92px minmax(160px,1.8fr); }
   .wb-change-main { grid-template-columns: 40px 1fr auto; }
   .wb-change-kind, .wb-change-time { display: none; }
 }

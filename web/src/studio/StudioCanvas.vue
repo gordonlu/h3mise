@@ -238,7 +238,12 @@ function onNodeDblClick(event: NodeMouseEvent): void {
   if (annotation) void noteEditor.ask(annotation);
 }
 
+function onDragStart(): void {
+  store.setInteracting(true);
+}
+
 function onDragStop(event: NodeDragEvent): void {
+  store.setInteracting(false);
   const before = event.nodes.map((node) => ({
     id: node.id,
     prev: { ...(store.positions.get(node.id) ?? { x: node.position.x, y: node.position.y }) },
@@ -342,37 +347,57 @@ async function applyInitialView(): Promise<void> {
 }
 
 const canvasRoot = ref<HTMLElement | null>(null);
+const showMinimap = computed(() => store.flowNodes.length <= 80);
 let handleFrame: number | null = null;
 let disposed = false;
-function refreshHandleBounds(): void {
+const measuredHandles = new Set<string>();
+function refreshHandleBounds(forceAll = false): void {
   // Offscreen nodes are virtualized; measuring all canonical nodes defeats it.
-  const ids = Array.from(canvasRoot.value?.querySelectorAll<HTMLElement>('.vue-flow__node[data-id]') ?? [])
+  // Track already-measured visible nodes so routine pans only measure newly
+  // mounted cards instead of forcing a full-viewport DOM reflow every drag.
+  if (forceAll) measuredHandles.clear();
+  const visibleIds = Array.from(canvasRoot.value?.querySelectorAll<HTMLElement>('.vue-flow__node[data-id]') ?? [])
     .map((element) => element.dataset.id!).filter(Boolean);
-  if (ids.length) updateNodeInternals(ids);
+  const visibleSet = new Set(visibleIds);
+  for (const id of measuredHandles) {
+    if (!visibleSet.has(id)) measuredHandles.delete(id);
+  }
+  const toMeasure = forceAll ? visibleIds : visibleIds.filter((id) => !measuredHandles.has(id));
+  if (toMeasure.length) {
+    updateNodeInternals(toMeasure);
+    for (const id of toMeasure) measuredHandles.add(id);
+  }
 }
 
 /** Handle bounds are measured relative to the node at the current zoom and
  * also disappear when virtualized nodes unmount. Refresh after any viewport or
  * position change so edges never fall back to stale/0,0 coordinates. */
-function scheduleHandleRefresh(): void {
+function scheduleHandleRefresh(forceAll = false): void {
+  if (forceAll) measuredHandles.clear();
   if (disposed || handleFrame !== null) return;
   handleFrame = requestAnimationFrame(() => {
     handleFrame = null;
-    void nextTick().then(() => { if (!disposed) refreshHandleBounds(); });
+    void nextTick().then(() => { if (!disposed) refreshHandleBounds(forceAll); });
   });
 }
 
 onNodesInitialized(() => {
   void nextTick().then(() => {
-    refreshHandleBounds();
+    refreshHandleBounds(true);
     if (store.focusRequest) return applyFocus(store.focusRequest);
     return applyInitialView();
   });
 });
 
 watch(
+  () => store.lod,
+  () => scheduleHandleRefresh(true),
+  { flush: 'post' },
+);
+
+watch(
   () => store.flowNodes.map((node) => `${node.id}:${node.hidden ? 1 : 0}`).join('|'),
-  () => scheduleHandleRefresh(),
+  () => scheduleHandleRefresh(true),
   { flush: 'post' },
 );
 
@@ -380,23 +405,29 @@ watch(
   () => [...store.positions.entries()]
     .map(([id, point]) => `${id}:${Math.round(point.x)},${Math.round(point.y)}`)
     .join('|'),
-  () => scheduleHandleRefresh(),
+  () => scheduleHandleRefresh(true),
   { flush: 'post' },
 );
 
 onMounted(async () => {
   window.addEventListener('keydown', onKeydown);
   await nextTick();
-  refreshHandleBounds();
+  refreshHandleBounds(true);
   if (store.focusRequest) await applyFocus(store.focusRequest);
 });
 onUnmounted(() => {
   disposed = true;
+  store.setInteracting(false);
   if (handleFrame !== null) cancelAnimationFrame(handleFrame);
   window.removeEventListener('keydown', onKeydown);
 });
 
+function onViewportStart(): void {
+  store.setInteracting(true);
+}
+
 function onViewport(viewportTransform: ViewportTransform): void {
+  store.setInteracting(false);
   const base = store.layout?.view;
   if (!base) return;
   const view = {
@@ -405,7 +436,7 @@ function onViewport(viewportTransform: ViewportTransform): void {
   };
   store.setView(view);
   persist.queueView(view);
-  scheduleHandleRefresh();
+  scheduleHandleRefresh(false);
 }
 
 function handleAt(clientX: number, clientY: number): { nodeId: string; port: string } | null {
@@ -481,6 +512,7 @@ function onDrop(event: DragEvent): void {
   <div ref="canvasRoot" class="hf-canvas-drop" @dragover.prevent @drop="onDrop" @contextmenu.prevent>
     <VueFlow
     class="hf-vueflow"
+    :class="{ 'is-interacting': store.interacting }"
     :nodes="canvasNodes"
     :edges="(store.flowEdges as unknown as Edge[])"
     :node-types="nodeTypes"
@@ -500,17 +532,19 @@ function onDrop(event: DragEvent): void {
     @node-click="onNodeClick"
     @node-double-click="onNodeDblClick"
     @node-context-menu="onNodeContext"
+    @node-drag-start="onDragStart"
     @node-drag-stop="onDragStop"
     @connect="onConnect"
     @connect-end="onConnectEnd"
     @edge-click="onEdgeClick"
     @edge-context-menu="onEdgeContext"
+    @viewport-change-start="onViewportStart"
     @viewport-change-end="onViewport"
     @pane-click="onPaneClick"
   >
     <div v-if="store.keyboardConnect" class="hf-kb-hint">{{ t('studio.keyboard.hint') }}</div>
     <Background :gap="24" :size="1.4" pattern-color="var(--line)" />
-    <MiniMap pannable zoomable :node-color="() => 'var(--line-3)'" />
+    <MiniMap v-if="showMinimap" pannable zoomable :node-color="() => 'var(--line-3)'" />
     <Controls />
   </VueFlow>
   </div>

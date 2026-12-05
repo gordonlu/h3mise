@@ -24,12 +24,15 @@ const derived = computed(() => props.data?.edge?.derived === true);
 const focus = computed(() => props.data?.edge?.focusOnly === true);
 const related = computed(() => studio.selection.includes(props.source) || studio.selection.includes(props.target));
 const dim = computed(() => studio.selection.length > 0 && !related.value);
-const showFlow = computed(() => related.value || (!dim.value && kind.value === 'frame_chain'));
+// Keep resting edges to a single SVG path (no always-on 60fps stroke-dashoffset
+// animations across dozens of frame_chain edges while panning).
+const showCasing = computed(() => related.value);
+const showFlow = computed(() => related.value);
 </script>
 
 <template>
   <g :class="['hf-edge-group', `e-k-${kind}`, { 'e-derived': derived, 'e-focus': focus, 'e-related': related, 'e-dim': dim }]">
-    <path class="hf-edge-casing" :d="path" fill="none" />
+    <path v-if="showCasing" class="hf-edge-casing" :d="path" fill="none" />
     <BaseEdge
       :path="path"
       :class="['hf-edge-typed', `e-k-${kind}`, { 'e-derived': derived, 'e-focus': focus, 'e-related': related, 'e-dim': dim }]"

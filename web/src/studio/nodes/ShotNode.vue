@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue';
 import type { NodeProps } from '@vue-flow/core';
 import { H3_MODE_LABEL, SHOT_USER_STATUS_LABEL, type CanvasNode, type ShotNodeData } from '@h3mise/shared';
-import { fileUrl, takeVideoUrl } from '../../api/client';
+import { fileThumbUrl, takeVideoUrl } from '../../api/client';
 import { useStudioStore } from '../../stores/studio';
 import { useShotActions } from '../../composables/useShotActions';
 import { useRunPlanStore } from '../../stores/runPlan';
@@ -16,7 +16,7 @@ const studio = useStudioStore();
 const runPlan = useRunPlanStore();
 const { mainAction } = useShotActions();
 const data = computed(() => node.value.data as ShotNodeData);
-const cover = computed(() => (data.value.coverPath ? fileUrl(data.value.coverPath) : null));
+const cover = computed(() => (data.value.coverPath ? fileThumbUrl(data.value.coverPath, 320) : null));
 const previewVideo = computed(() => (data.value.previewTakeId ? takeVideoUrl(data.value.previewTakeId) : null));
 const missing = computed(() => data.value.missingRequired);
 const live = computed(() => studio.liveJobs[node.value.domainId] ?? null);

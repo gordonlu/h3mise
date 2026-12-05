@@ -2,7 +2,7 @@
 import { computed } from 'vue';
 import type { NodeProps } from '@vue-flow/core';
 import type { CanvasNode, TakeNodeData } from '@h3mise/shared';
-import { fileUrl } from '../../api/client';
+import { fileThumbUrl } from '../../api/client';
 import { t } from '../../stores/locale';
 import BaseNode from './BaseNode.vue';
 import { useNodeChrome } from './useNodeChrome';
@@ -10,7 +10,7 @@ import { useNodeChrome } from './useNodeChrome';
 const props = defineProps<NodeProps<{ node: CanvasNode }>>();
 const { node, selected, lod } = useNodeChrome(props);
 const data = computed(() => node.value.data as TakeNodeData);
-const cover = computed(() => (data.value.posterPath ? fileUrl(data.value.posterPath) : null));
+const cover = computed(() => (data.value.posterPath ? fileThumbUrl(data.value.posterPath, 260) : null));
 </script>
 
 <template>

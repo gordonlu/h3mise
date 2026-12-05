@@ -135,24 +135,27 @@ export function lintPrompt(text: string, options: PromptLintOptions = {}): Promp
   }
 
   const dialogueTags = [...clean.matchAll(/<d\b([^>]*)>([\s\S]*?)<\/d>/gi)];
-  const hasProseSpeakerCue = /\(S\d+\)|<Subject\s+\d+>/i.test(clean) || options.hasAudioRefs === true || options.audioLocked === true;
+  const hasProseSpeakerCue = /\(S\d+\)|<Subject\s+\d+>/i.test(clean) || options.audioLocked === true;
   for (const match of dialogueTags) {
     const attributes = (match[1] ?? '').trim();
-    const hasStructuredAttrs = /\b(?:speaker|start|end)\s*=/i.test(attributes);
-    if (hasStructuredAttrs) {
+    const hasSpeakerAttr = /\bspeaker\s*=/i.test(attributes);
+    const hasTimeAttr = /\b(?:start|end)\s*=/i.test(attributes);
+    if (hasSpeakerAttr || hasTimeAttr) {
       if (!/\bspeaker\s*=\s*["'][^"']+["']/i.test(attributes)) {
         issues.push({ key: 'prompt_lint.dialogue_speaker', severity: 'error', message: '对白缺少明确的 speaker 角色标记', suggestion: '每句对白都标记说话角色，避免模型把台词分配给错误人物' });
       }
-      const start = Number(attributes.match(/\bstart\s*=\s*["']([\d.]+)["']/i)?.[1]);
-      const end = Number(attributes.match(/\bend\s*=\s*["']([\d.]+)["']/i)?.[1]);
-      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start || (options.durationSeconds !== undefined && end > options.durationSeconds + 0.001)) {
-        issues.push({ key: 'prompt_lint.dialogue_time', severity: 'error', message: `对白时间无效或超出 Shot：${attributes}`, suggestion: '确保 0 ≤ start < end ≤ Shot 时长' });
+      if (hasTimeAttr) {
+        const start = Number(attributes.match(/\bstart\s*=\s*["']([\d.]+)["']/i)?.[1]);
+        const end = Number(attributes.match(/\bend\s*=\s*["']([\d.]+)["']/i)?.[1]);
+        if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start || (options.durationSeconds !== undefined && end > options.durationSeconds + 0.001)) {
+          issues.push({ key: 'prompt_lint.dialogue_time', severity: 'error', message: `对白时间无效或超出 Shot：${attributes}`, suggestion: '确保 0 ≤ start < end ≤ Shot 时长' });
+        }
       }
     } else if (!hasProseSpeakerCue) {
       // Official MiniMax H3 clean `<d>[Language] ...</d>` syntax: valid whenever
       // speaker identity is established via (S1)/<Subject N> or locked audio.
       const before = clean.slice(Math.max(0, (match.index ?? 0) - 80), match.index ?? 0);
-      const localSpeaker = /(?:说|唱|道|喊|问|答|低声|开口|says?|speaks?|sings?|asks?|replies?|whispers?)\s*[:：]?\s*$/i.test(before.trim());
+      const localSpeaker = /(?:说|唱|道|喊|问|答|低声|开口|says?|speaks?|sings?|asks?|replies?|whispers?)(?:着|了|道)?(?:\s+\w+){0,2}\s*[:：]?\s*[“"「『']?\s*$/i.test(before.trim());
       if (!localSpeaker) {
         issues.push({ key: 'prompt_lint.dialogue_speaker', severity: 'warning', message: '对白 <d> 附近未找到明确说话角色标记', suggestion: '建议配合官方 (S1) / <Subject 1> 写法或在 <d> 前指明说话角色' });
       }

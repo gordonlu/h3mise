@@ -3,7 +3,7 @@ import { computed } from 'vue';
 import { useRouter } from 'vue-router';
 import type { NodeProps } from '@vue-flow/core';
 import type { CanvasNode, MediaNodeData } from '@h3mise/shared';
-import { mediaUrl } from '../../api/client';
+import { mediaThumbUrl } from '../../api/client';
 import { t } from '../../stores/locale';
 import BaseNode from './BaseNode.vue';
 import { useNodeChrome } from './useNodeChrome';
@@ -12,7 +12,7 @@ const props = defineProps<NodeProps<{ node: CanvasNode }>>();
 const { node, selected, lod } = useNodeChrome(props);
 const router = useRouter();
 const data = computed(() => node.value.data as MediaNodeData);
-const thumb = computed(() => (data.value.mediaKind === 'audio' ? null : mediaUrl(node.value.domainId)));
+const thumb = computed(() => (data.value.mediaKind === 'audio' ? null : mediaThumbUrl(node.value.domainId, 280)));
 
 function openBreakdown(): void {
   void router.push(`/assets/${encodeURIComponent(node.value.domainId)}/breakdown`);

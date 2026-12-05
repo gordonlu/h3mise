@@ -98,11 +98,31 @@ export type ImpactDescriptor =
 const ACTIVE_JOB_STATUSES = ['LOCAL_QUEUED', 'UPLOADING', 'SUBMITTING', 'QUEUED', 'RUNNING', 'DOWNLOADING'];
 const DURATION_TOLERANCE_S = 0.35;
 
-function latestPreflight(p: ProjectContext, shotId: string): { id: string; created_at: string; blocked: number } | null {
+function latestPreflight(
+  p: ProjectContext,
+  shotId: string,
+  promptVersionId: string | null,
+  providerId: string,
+): { id: string; created_at: string; blocked: number } | null {
+  if (!promptVersionId) return null;
   return p.db.get<{ id: string; created_at: string; blocked: number }>(
-    'SELECT id, created_at, blocked FROM preflight_reports WHERE shot_id = ? ORDER BY created_at DESC LIMIT 1',
+    'SELECT id, created_at, blocked FROM preflight_reports WHERE shot_id = ? AND prompt_version_id = ? AND provider_id = ? ORDER BY created_at DESC LIMIT 1',
+    [shotId, promptVersionId, providerId],
+  ) ?? null;
+}
+
+function latestDirectorPlan(p: ProjectContext, shotId: string): { id: string; created_at: string } | null {
+  return p.db.get<{ id: string; created_at: string }>(
+    'SELECT id, created_at FROM director_plan_versions WHERE shot_id = ? ORDER BY version DESC LIMIT 1',
     [shotId],
   ) ?? null;
+}
+
+function cameraPlanUpdatedAt(p: ProjectContext, shotId: string): string | null {
+  return p.db.get<{ updated_at: string }>(
+    'SELECT updated_at FROM camera_plans WHERE shot_id = ?',
+    [shotId],
+  )?.updated_at ?? null;
 }
 
 function activeJobs(p: ProjectContext, shotId: string): string[] {
@@ -120,7 +140,7 @@ function newestBindingAt(p: ProjectContext, shotId: string): string | null {
   )?.at ?? null;
 }
 
-function analyzeShot(p: ProjectContext, shot: Shot): ShotImpact {
+function analyzeShot(p: ProjectContext, shot: Shot, providerId: string): ShotImpact {
   const prompts = listPrompts(p, shot.id);
   const prompt = prompts.filter((item) => item.stage === 'final').at(-1) ?? prompts.at(-1) ?? null;
   const mode = (shot.h3Mode ?? prompt?.h3Mode ?? 't2va') as H3Mode;
@@ -129,10 +149,12 @@ function analyzeShot(p: ProjectContext, shot: Shot): ShotImpact {
   const selected = takes.find((take) => take.status === 'selected') ?? null;
   const candidates = takes.filter((take) => take.status === 'candidate');
   const newestTake = [...takes].sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] ?? null;
-  const preflight = latestPreflight(p, shot.id);
+  const preflight = latestPreflight(p, shot.id, prompt?.id ?? null, providerId);
   const jobs = activeJobs(p, shot.id);
   const clip = getTimeline(p).clips.find((item) => item.shotId === shot.id) ?? null;
   const bindingAt = newestBindingAt(p, shot.id);
+  const plan = latestDirectorPlan(p, shot.id);
+  const camUpdatedAt = cameraPlanUpdatedAt(p, shot.id);
 
   const reasons: ImpactReason[] = [];
   const stale = { prompt: false, references: false, production: false, preflight: false, take: false, timelineClip: false };
@@ -151,6 +173,18 @@ function analyzeShot(p: ProjectContext, shot: Shot): ShotImpact {
     if (prompt.productionSignature && prompt.productionSignature !== currentProdSig) {
       stale.production = true; stale.prompt = true;
       reasons.push({ code: 'production_changed', message: '镜头时长、画幅或制作参数在 Prompt 生成后被修改。' });
+    }
+    if (prompt.h3Mode !== mode) {
+      stale.production = true; stale.prompt = true;
+      reasons.push({ code: 'mode_changed', message: `镜头生成模式已改为 ${mode.toUpperCase()}，与现有 Prompt 的 ${prompt.h3Mode.toUpperCase()} 不一致。` });
+    }
+    if (plan && ((prompt.directorPlanVersionId && prompt.directorPlanVersionId !== plan.id) || (!prompt.directorPlanVersionId && plan.created_at > prompt.createdAt))) {
+      stale.prompt = true;
+      reasons.push({ code: 'director_plan_changed', message: '镜头导演计划在 Prompt 生成后已更新。' });
+    }
+    if (camUpdatedAt && camUpdatedAt > prompt.createdAt) {
+      stale.prompt = true;
+      reasons.push({ code: 'camera_plan_changed', message: '镜头机位/运镜设计在 Prompt 生成后已更新。' });
     }
     // Note: shot.updatedAt is intentionally NOT used as a staleness input —
     // the render queue and status machine touch shots during normal production,
@@ -179,18 +213,32 @@ function analyzeShot(p: ProjectContext, shot: Shot): ShotImpact {
   }
 
   // --- Take freshness ----------------------------------------------------
-  const effectiveTake = selected ?? newestTake;
-  if (effectiveTake) {
-    const takeOlderThanPrompt = Boolean(prompt && effectiveTake.promptVersionId !== prompt.id);
+  const evaluateTake = (take: NonNullable<typeof effectiveTake>) => {
+    const takeOlderThanPrompt = Boolean(prompt && take.promptVersionId !== prompt.id);
     const inputsNewerThanTake =
-      (prompt ? prompt.createdAt > effectiveTake.createdAt : false) ||
-      (bindingAt ? bindingAt > effectiveTake.createdAt : false) ||
-      stale.references || stale.production;
-    const durationMismatch = Math.abs((effectiveTake.duration ?? 0) - shot.durationSeconds) > DURATION_TOLERANCE_S;
-    if (takeOlderThanPrompt || inputsNewerThanTake || durationMismatch) {
+      (prompt ? prompt.createdAt > take.createdAt : false) ||
+      (bindingAt ? bindingAt > take.createdAt : false) ||
+      stale.references || stale.production || stale.prompt;
+    const durationMismatch = Math.abs((take.duration ?? 0) - shot.durationSeconds) > DURATION_TOLERANCE_S;
+    return {
+      isStale: takeOlderThanPrompt || inputsNewerThanTake || durationMismatch,
+      takeOlderThanPrompt,
+      inputsNewerThanTake,
+      durationMismatch,
+    };
+  };
+  const effectiveTake = selected ?? newestTake;
+  const freshCandidate = candidates.find((candidate) => !evaluateTake(candidate).isStale) ?? null;
+  if (effectiveTake) {
+    const evalRes = evaluateTake(effectiveTake);
+    if (evalRes.isStale) {
       stale.take = true;
-      if (durationMismatch) reasons.push({ code: 'duration_mismatch', message: `Take 时长 ${effectiveTake.duration.toFixed(1)}s 与镜头 ${shot.durationSeconds}s 不一致，旧 Take 可作草稿但不匹配当前时长。` });
-      if (takeOlderThanPrompt || inputsNewerThanTake) reasons.push({ code: 'take_outdated', message: '现有 Take 基于旧版 Prompt/素材，建议重新生成；旧 Take 会保留，不会被覆盖或删除。' });
+      if (evalRes.durationMismatch) reasons.push({ code: 'duration_mismatch', message: `Take 时长 ${effectiveTake.duration.toFixed(1)}s 与镜头 ${shot.durationSeconds}s 不一致，旧 Take 可作草稿但不匹配当前时长。` });
+      if (freshCandidate) {
+        reasons.push({ code: 'fresh_candidate_ready', message: `已有基于最新输入的候选 Take（${freshCandidate.id}），请直接审片并替换选片，无需再次重做。` });
+      } else if (evalRes.takeOlderThanPrompt || evalRes.inputsNewerThanTake) {
+        reasons.push({ code: 'take_outdated', message: '现有 Take 基于旧版 Prompt/素材，建议重新生成；旧 Take 会保留，不会被覆盖或删除。' });
+      }
     }
   }
 
@@ -211,7 +259,8 @@ function analyzeShot(p: ProjectContext, shot: Shot): ShotImpact {
   let level: ImpactLevel;
   if (jobs.length) level = 'in_flight';
   else if (!prompt) level = 'not_started';
-  else if (stale.take) level = 'regenerate';
+  else if (stale.take && !freshCandidate) level = 'regenerate';
+  else if (freshCandidate) level = 'review';
   else if (stale.prompt || stale.preflight) level = 'recheck';
   else if (stale.timelineClip || candidates.length > 0) level = 'review';
   else if (selected) level = 'up_to_date';
@@ -264,9 +313,36 @@ function descriptorShotIds(p: ProjectContext, descriptor: ImpactDescriptor | nul
   return new Set(descriptor.shotIds.map(String));
 }
 
-export function analyzeImpact(p: ProjectContext, descriptor: ImpactDescriptor | null = null, preview = false): ImpactReport {
+function simulateShotPatch(shot: Shot, patch: Record<string, unknown> | undefined): Shot {
+  if (!patch || typeof patch !== 'object') return shot;
+  const next: Shot = { ...shot };
+  if (typeof patch.durationSeconds === 'number' && Number.isFinite(patch.durationSeconds)) next.durationSeconds = patch.durationSeconds;
+  if (typeof patch.h3Mode === 'string' && patch.h3Mode.trim()) next.h3Mode = patch.h3Mode as H3Mode;
+  if (typeof patch.aspectRatio === 'string' && patch.aspectRatio.trim()) next.aspectRatio = patch.aspectRatio as Shot['aspectRatio'];
+  if (typeof patch.title === 'string') next.title = patch.title;
+  if (patch.production && typeof patch.production === 'object') {
+    next.production = { ...(shot.production ?? {}), ...(patch.production as Record<string, unknown>) } as Shot['production'];
+  }
+  return next;
+}
+
+export function analyzeImpact(
+  p: ProjectContext,
+  descriptor: ImpactDescriptor | null = null,
+  preview = false,
+  providerId?: string,
+): ImpactReport {
+  const effectiveProvider = providerId || p.config.default_provider || 'mock';
+  const patchByShot = new Map<string, Record<string, unknown>>();
+  if (preview && descriptor?.type === 'shot_update') {
+    for (const entry of descriptor.updates) {
+      if (entry.patch) patchByShot.set(String(entry.shotId), entry.patch);
+    }
+  }
   const shots = listShots(p);
-  const all = shots.map((shot) => analyzeShot(p, shot)).sort((a, b) => a.order - b.order);
+  const all = shots
+    .map((shot) => analyzeShot(p, simulateShotPatch(shot, patchByShot.get(shot.id)), effectiveProvider))
+    .sort((a, b) => a.order - b.order);
   const scope = descriptorShotIds(p, descriptor, all);
   const affected = scope ? all.filter((item) => scope.has(item.shotId)) : all;
   const affectedIds = new Set(affected.map((item) => item.shotId));
@@ -303,4 +379,39 @@ export function analyzeImpact(p: ProjectContext, descriptor: ImpactDescriptor | 
     unaffectedShotIds: unaffected.map((i) => i.shotId),
     shots: affected,
   };
+}
+
+/** Compact/TSV projection for LLM context efficiency (~10x smaller than full JSON). */
+export function formatImpactView(
+  report: ImpactReport,
+  options: { format?: 'json' | 'tsv'; onlyActionable?: boolean } = {},
+): Record<string, unknown> {
+  const format = options.format ?? 'json';
+  const onlyActionable = options.onlyActionable === true;
+  if (format === 'json' && !onlyActionable) return report as unknown as Record<string, unknown>;
+
+  const visible = onlyActionable
+    ? report.shots.filter((s) => s.impactLevel !== 'up_to_date' && s.impactLevel !== 'not_started')
+    : report.shots;
+  const cleanCell = (v: unknown) => String(v ?? '').replace(/[\t\r\n]+/g, ' ');
+  const base: Record<string, unknown> = {
+    schema: format === 'tsv' ? 'impact-report/v1+tsv' : 'impact-report/v1+actionable',
+    preview: report.preview,
+    summary: report.summary,
+    remakeShotIds: report.remakeShotIds,
+    prepareShotIds: report.prepareShotIds,
+    reviewShotIds: report.reviewShotIds,
+  };
+  if (format === 'tsv') {
+    const header = 'order\tshotId\tlevel\tstale\treasons';
+    const rows = visible.map((s) => {
+      const staleFlags = Object.entries(s.stale).filter(([, v]) => v).map(([k]) => k).join(',');
+      const reasonCodes = s.reasons.map((r) => r.code).join(',');
+      return [s.order, s.shotId, s.impactLevel, staleFlags, cleanCell(reasonCodes)].join('\t');
+    });
+    base.shotsTsv = [header, ...rows].join('\n');
+    return base;
+  }
+  base.shots = visible;
+  return base;
 }

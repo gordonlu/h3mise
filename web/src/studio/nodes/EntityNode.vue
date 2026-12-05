@@ -2,7 +2,7 @@
 import { computed } from 'vue';
 import type { NodeProps } from '@vue-flow/core';
 import type { CanvasNode, EntityNodeData } from '@h3mise/shared';
-import { mediaUrl } from '../../api/client';
+import { mediaThumbUrl } from '../../api/client';
 import { t } from '../../stores/locale';
 import BaseNode from './BaseNode.vue';
 import { useNodeChrome } from './useNodeChrome';
@@ -21,7 +21,7 @@ const expanded = computed(() => studio.expandedEntities.includes(node.value.id))
     <img
       v-if="data.imageAssetId"
       class="hf-thumb"
-      :src="mediaUrl(data.imageAssetId)"
+      :src="mediaThumbUrl(data.imageAssetId, 240)"
       loading="lazy"
       decoding="async"
       :alt="node.title"

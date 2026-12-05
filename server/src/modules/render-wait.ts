@@ -33,7 +33,7 @@ export async function waitForRenderJob(options: {
   let notifications = 0;
   let wake: () => void = () => undefined;
   let timer: ReturnType<typeof setTimeout> | null = null;
-  let aborted = false;
+  let aborted = Boolean(signal?.aborted);
 
   const off = bus.on((event) => {
     if (!event.type.startsWith('render.job.') || !('jobId' in event) || !('projectId' in event) || event.jobId !== jobId) return;
@@ -79,7 +79,8 @@ export async function waitForRenderJob(options: {
       if (aborted) return finish(job, false);
       if (before === notifications && Date.now() >= deadline) {
         const latest = await resolve(jobId, ownerProjectId);
-        return finish(latest, true);
+        const settled = Boolean(latest && isRenderJobTerminal(latest.status));
+        return finish(latest, !settled);
       }
     }
   } finally {

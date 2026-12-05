@@ -85,11 +85,45 @@ export const useStudioStore = defineStore('studio', () => {
   const expandedEntities = ref<CanvasNodeId[]>([]);
   /** Real rendered card heights, supplied by BaseNode's ResizeObserver. */
   const measuredHeights = ref<Record<CanvasNodeId, number>>({});
+  const interacting = ref(false);
+  const pendingHeights = new Map<CanvasNodeId, number>();
+  let heightFlushTimer: ReturnType<typeof setTimeout> | null = null;
   let focusNonce = 0;
   let loadSeq = 0;
 
+  function flushMeasuredHeights(): void {
+    if (heightFlushTimer !== null) {
+      clearTimeout(heightFlushTimer);
+      heightFlushTimer = null;
+    }
+    if (interacting.value || pendingHeights.size === 0) return;
+    let changed = false;
+    const next = { ...measuredHeights.value };
+    for (const [nodeId, height] of pendingHeights) {
+      if (height > (next[nodeId] ?? 0) + 0.5) {
+        next[nodeId] = height;
+        changed = true;
+      }
+    }
+    pendingHeights.clear();
+    if (changed) measuredHeights.value = next;
+  }
+
+  function setInteracting(active: boolean): void {
+    interacting.value = active;
+    if (!active && pendingHeights.size > 0) {
+      flushMeasuredHeights();
+    }
+  }
+
   function reset(): void {
     loadSeq += 1;
+    if (heightFlushTimer !== null) {
+      clearTimeout(heightFlushTimer);
+      heightFlushTimer = null;
+    }
+    pendingHeights.clear();
+    interacting.value = false;
     graph.value = null;
     layout.value = null;
     selection.value = [];
@@ -275,9 +309,16 @@ export const useStudioStore = defineStore('studio', () => {
   function setMeasuredHeight(nodeId: CanvasNodeId, height: number): void {
     if (!Number.isFinite(height) || height <= 0) return;
     // Keep the largest observed height so overview LOD never compresses or
-    // overlaps the card layout when zooming back in.
-    if (height <= (measuredHeights.value[nodeId] ?? 0) + 0.5) return;
-    measuredHeights.value = { ...measuredHeights.value, [nodeId]: height };
+    // overlaps the card layout when zooming back in. Batch updates and defer
+    // while panning/dragging so virtualized mounts never trigger full-graph
+    // laneLayout() thrashing mid-drag.
+    const baseline = Math.max(measuredHeights.value[nodeId] ?? 0, pendingHeights.get(nodeId) ?? 0);
+    if (height <= baseline + 0.5) return;
+    pendingHeights.set(nodeId, height);
+    if (interacting.value) return;
+    if (heightFlushTimer === null) {
+      heightFlushTimer = setTimeout(flushMeasuredHeights, 160);
+    }
   }
 
   function selectEdge(id: string | null): void {
@@ -449,6 +490,9 @@ export const useStudioStore = defineStore('studio', () => {
     loading,
     error,
     liveJobs,
+    interacting,
+    setInteracting,
+    flushMeasuredHeights,
     focusRequest,
     keyboardConnect,
     hiddenLanes,

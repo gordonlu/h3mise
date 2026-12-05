@@ -63,4 +63,4 @@ node scripts/reliability/report.mjs \
   --output artifacts/reliability/comparison.md
 ```
 
-呼び出し手順は [Agent MCP](agent-mcp.ja.md)、履歴と測定結果は [中国語の詳細レポート](render-reliability-report.md) を参照してください。Mock は外部 Provider の SLA や、taskId が永続化前に失われた場合の exactly-once を保証しません。
+呼び出し手順は [Agent MCP](agent-mcp.ja.md) を参照してください。Mock は外部 Provider の SLA や、taskId が永続化前に失われた場合の exactly-once を保証しません。

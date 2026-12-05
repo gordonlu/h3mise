@@ -4,6 +4,9 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { createReadStream, statSync } from 'node:fs';
+import { access, mkdir } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { join } from 'node:path';
 import { stream, streamSSE } from 'hono/streaming';
 import { Readable } from 'node:stream';
 import { H3_MODES, cctvWallClock, emptyDirectorPlan } from '@h3mise/shared';
@@ -33,6 +36,7 @@ import * as preflightMod from '../modules/preflight.js';
 import * as renderBatchMod from '../modules/render-batch.js';
 import { waitForRenderJob, isRenderJobTerminal } from '../modules/render-wait.js';
 import * as agentCockpitMod from '../modules/agent-cockpit.js';
+import * as agentFastMod from '../modules/agent-fast.js';
 import * as changeHistoryMod from '../modules/change-history.js';
 import * as impactMod from '../modules/impact-analysis.js';
 import * as productionPlanMod from '../modules/production-plan.js';
@@ -279,7 +283,13 @@ export function buildRoutes(services: AppServices): App {
   app.get('/api/agent/cockpit', async (c) => {
     const ctx = p(c);
     const providerId = c.req.query('providerId') || undefined;
+    const formatRaw = c.req.query('format');
+    const format = formatRaw === 'tsv' || formatRaw === 'compact' ? formatRaw : 'json';
+    const onlyActionable = c.req.query('onlyActionable') === '1' || c.req.query('onlyActionable') === 'true';
     const cockpit = await agentCockpitMod.buildCockpit(ctx, services.providers, { providerId });
+    if (format !== 'json' || onlyActionable) {
+      return c.json(agentCockpitMod.formatCockpitView(cockpit, { format, onlyActionable }));
+    }
     const sections = (c.req.query('sections') || '').split(',').map((s) => s.trim()).filter(Boolean);
     if (!sections.length) return c.json(cockpit);
     // Section trimming keeps poll payloads small for long batches.
@@ -291,6 +301,24 @@ export function buildRoutes(services: AppServices): App {
       if (name in cockpit) (trimmed as Record<string, unknown>)[name] = (cockpit as unknown as Record<string, unknown>)[name];
     }
     return c.json(trimmed);
+  });
+  // High-throughput declarative sync & deterministic non-paid pipeline runner.
+  app.post('/api/agent/sync', async (c) => {
+    const ctx = p(c);
+    const body = await c.req.json().catch(() => ({})) as agentFastMod.ProjectSpecInput;
+    const actor = changeHistoryMod.actorFromRequest(c);
+    const result = await agentFastMod.syncProjectSpec(ctx, services, body, actor);
+    return c.json(result, 200);
+  });
+  app.post('/api/agent/pipeline', async (c) => {
+    const ctx = p(c);
+    const body = await c.req.json().catch(() => ({})) as { steps?: agentFastMod.PipelineStep[] };
+    if (!Array.isArray(body.steps) || !body.steps.length) {
+      return c.json({ error: 'steps[] is required' }, 400);
+    }
+    const actor = changeHistoryMod.actorFromRequest(c);
+    const result = await agentFastMod.runAgentPipeline(ctx, services, body.steps, actor);
+    return c.json(result, 200);
   });
   app.post('/api/agent/handoff', async (c) => {
     const ctx = p(c);
@@ -323,7 +351,8 @@ export function buildRoutes(services: AppServices): App {
       if (!body.dryRun) services.bus.emit({ type: 'project.updated' });
       return c.json(report);
     } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 409);
+      const msg = error instanceof Error ? error.message : String(error);
+      return c.json({ error: msg }, msg.includes('not found') ? 404 : 409);
     }
   });
 
@@ -334,7 +363,10 @@ export function buildRoutes(services: AppServices): App {
       : c.req.query('shotIds')
         ? { type: 'prompt' as const, shotIds: String(c.req.query('shotIds')).split(',').map((s) => s.trim()).filter(Boolean) }
         : { type: 'all' as const };
-    return c.json(impactMod.analyzeImpact(p(c), descriptor, false));
+    const format = c.req.query('format') === 'tsv' ? 'tsv' as const : 'json' as const;
+    const onlyActionable = c.req.query('onlyActionable') === '1' || c.req.query('onlyActionable') === 'true';
+    const report = impactMod.analyzeImpact(p(c), descriptor, false, c.req.query('providerId') || undefined);
+    return c.json(impactMod.formatImpactView(report, { format, onlyActionable }));
   });
   app.post('/api/agent/impact/preview', async (c) => {
     const body = await c.req.json().catch(() => ({})) as { descriptor?: impactMod.ImpactDescriptor };
@@ -344,31 +376,67 @@ export function buildRoutes(services: AppServices): App {
   app.post('/api/agent/remake', async (c) => {
     const ctx = p(c);
     const body = await c.req.json().catch(() => ({})) as {
-      shotIds?: unknown; providerId?: unknown; megapixels?: unknown; confirmPaid?: unknown;
+      shotIds?: unknown; providerId?: unknown; megapixels?: unknown; confirmPaid?: unknown; expectedJobs?: unknown;
     };
-    const providerId = typeof body.providerId === 'string' && body.providerId.trim() ? body.providerId : (ctx.config.default_provider ?? 'mock');
+    const providerId = typeof body.providerId === 'string' && body.providerId.trim() ? body.providerId.trim() : (ctx.config.default_provider ?? 'mock');
     if (providerId !== 'mock' && body.confirmPaid !== true) {
       return c.json({ error: '付费局部重做必须显式 confirmPaid=true' }, 400);
     }
-    let shotIds = Array.isArray(body.shotIds) ? body.shotIds.map(String).filter(Boolean) : [];
+    let shotIds = Array.isArray(body.shotIds) ? [...new Set(body.shotIds.map(String).filter(Boolean))] : [];
     let impact: impactMod.ImpactReport | null = null;
     if (!shotIds.length) {
       impact = impactMod.analyzeImpact(ctx);
-      shotIds = impact.remakeShotIds;
+      shotIds = [...new Set(impact.remakeShotIds)];
     }
+    if (shotIds.length > 200) return c.json({ error: 'batch size limit is 200 shots' }, 400);
+    const submitted: Array<Record<string, unknown>> = [];
+    const skipped: Array<Record<string, unknown>> = [];
     if (!shotIds.length) {
-      return c.json({ submittedCount: 0, submitted: [], skipped: [], message: '没有需要重新生成的过时镜头；可先运行影响分析。', impact });
+      if (providerId === 'runninghub' && body.expectedJobs !== undefined && Number(body.expectedJobs) !== 0) {
+        return c.json({ error: `expectedJobs=${body.expectedJobs} 与本次实际要提交的 0 个镜头不一致；本次未提交任何任务`, expectedJobs: 0 }, 400);
+      }
+      return c.json({ providerId, requested: 0, prepared: 0, submittedCount: 0, skippedCount: 0, submitted, skipped, message: '没有需要重新生成的过时镜头；可先运行影响分析。', impact });
     }
-    // Recompile stale Prompts/Preflights only inside the scoped set. Force
-    // scoped processing so a stale-but-selected Shot is not skipped as "done".
+    // Check live queue state before preparing/submitting so active jobs are
+    // never recompiled or double-submitted, and count-check RunningHub paid
+    // batches against the exact eligible target set.
+    const prePlan = await renderBatchMod.planRenderBatch(ctx, services.providers, {
+      providerId,
+      ...(body.megapixels !== undefined ? { megapixels: Number(body.megapixels) } : {}),
+    });
+    const planByShot = new Map(prePlan.shots.map((item) => [item.shotId, item]));
+    const eligibleShotIds: string[] = [];
+    for (const shotId of shotIds) {
+      const item = planByShot.get(shotId);
+      if (!item) {
+        skipped.push({ shotId, status: 404, reason: '镜头不存在或不在当前剧集' });
+      } else if (item.stage === 'active') {
+        skipped.push({ shotId, status: 409, reason: item.reason });
+      } else {
+        eligibleShotIds.push(shotId);
+      }
+    }
+    if (!eligibleShotIds.length) {
+      if (providerId === 'runninghub' && body.expectedJobs !== undefined && Number(body.expectedJobs) !== 0) {
+        return c.json({ error: `expectedJobs=${body.expectedJobs} 与本次实际要提交的 0 个可重做镜头不一致；本次未提交任何任务`, expectedJobs: 0, skipped }, 400);
+      }
+      return c.json({ providerId, requested: shotIds.length, prepared: 0, submittedCount: 0, skippedCount: skipped.length, submitted, skipped, impact });
+    }
+    const expectedError = expectedBatchJobsError(providerId, body.expectedJobs, eligibleShotIds.length);
+    if (expectedError) return c.json({ error: expectedError, expectedJobs: eligibleShotIds.length, skipped }, 400);
+    // Recompile stale Prompts/Preflights only inside the eligible scoped set.
+    // Force scoped processing so a stale-but-selected Shot is not skipped as "done".
     const prepared = await renderBatchMod.prepareRenderBatch(ctx, services.providers, {
       providerId, force: true,
       ...(body.megapixels !== undefined ? { megapixels: Number(body.megapixels) } : {}),
-      shotIds,
+      shotIds: eligibleShotIds,
     });
-    const submitted: Array<Record<string, unknown>> = [];
-    const skipped: Array<Record<string, unknown>> = [];
-    for (const shotId of shotIds) {
+    const prepSkipped = new Map(prepared.skipped.map((item) => [item.shotId, item.reason]));
+    for (const shotId of eligibleShotIds) {
+      if (prepSkipped.has(shotId)) {
+        skipped.push({ shotId, status: 422, reason: prepSkipped.get(shotId) });
+        continue;
+      }
       const promptVersionId = promptMod.listPrompts(ctx, shotId).filter((item) => item.stage === 'final').at(-1)?.id;
       if (!promptVersionId) { skipped.push({ shotId, reason: '缺少 PromptVersion' }); continue; }
       try {
@@ -419,7 +487,7 @@ export function buildRoutes(services: AppServices): App {
     const body = await c.req.json().catch(() => ({})) as productionPlanMod.SavePlanInput;
     const actor = changeHistoryMod.actorFromRequest(c);
     try {
-      const result = productionPlanMod.savePlan(ctx, { ...body, source: body.source ?? actor.source, actor: actor.actor });
+      const result = productionPlanMod.savePlan(ctx, { ...body, source: actor.source, actor: actor.actor });
       changeHistoryMod.recordChangeSet(ctx, {
         source: actor.source, actor: actor.actor, kind: 'save_production_plan',
         summary: `保存制作计划 v${result.plan.version}（${result.created} 新增 / ${result.updated} 更新，保护 ${result.protected.length} 个用户字段）`,
@@ -452,20 +520,29 @@ export function buildRoutes(services: AppServices): App {
   app.post('/api/agent/plan/approve', async (c) => {
     const ctx = p(c);
     const body = await c.req.json().catch(() => ({})) as { status?: productionPlanMod.ProductionPlan['status'] };
-    const plan = productionPlanMod.setPlanStatus(ctx, body.status === 'draft' || body.status === 'archived' ? body.status : 'approved');
+    productionPlanMod.setPlanStatus(ctx, body.status === 'draft' || body.status === 'archived' ? body.status : 'approved');
     services.bus.emit({ type: 'project.updated' });
-    return c.json({ plan });
+    const cockpit = await agentCockpitMod.buildCockpit(ctx, services.providers, {});
+    return c.json({ plan: productionPlanMod.getPlanWithExecution(ctx, cockpit) });
   });
 
   // --- Global cross-project reuse library -------------------------------
   app.get('/api/library/stats', (c) => c.json(libraryMod.libraryStats(services.store)));
   app.get('/api/library', (c) => {
+    const favParam = c.req.query('favorite');
+    const favorite = favParam === '1' || favParam === 'true'
+      ? true
+      : favParam === '0' || favParam === 'false'
+        ? false
+        : undefined;
+    const rawLimit = c.req.query('limit');
+    const parsedLimit = rawLimit !== undefined ? Number(rawLimit) : undefined;
     const entries = libraryMod.listLibraryEntries(services.store, {
       q: c.req.query('q') || undefined,
       kind: c.req.query('kind') || undefined,
       tag: c.req.query('tag') || undefined,
-      favorite: c.req.query('favorite') === '1' || c.req.query('favorite') === 'true',
-      limit: Number(c.req.query('limit') ?? 200),
+      ...(favorite !== undefined ? { favorite } : {}),
+      ...(parsedLimit !== undefined && Number.isFinite(parsedLimit) ? { limit: parsedLimit } : {}),
     });
     return c.json({ entries, stats: libraryMod.libraryStats(services.store) });
   });
@@ -485,9 +562,14 @@ export function buildRoutes(services: AppServices): App {
   app.post('/api/library/publish', async (c) => {
     const ctx = p(c);
     const body = await c.req.json().catch(() => ({})) as libraryMod.PublishInput;
-    if (!body.kind || !body.sourceId) return c.json({ error: 'kind and sourceId are required' }, 400);
+    if (!body.kind || (body.kind !== 'plan' && !body.sourceId)) {
+      return c.json({ error: 'kind and sourceId are required' }, 400);
+    }
     try {
-      const result = await libraryMod.publishFromProject(services.store, ctx, body);
+      const result = await libraryMod.publishFromProject(services.store, ctx, {
+        ...body,
+        sourceId: body.sourceId || 'latest',
+      });
       return c.json(result, result.deduplicated ? 200 : 201);
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 422);
@@ -508,9 +590,17 @@ export function buildRoutes(services: AppServices): App {
     }
   });
   app.patch('/api/library/:id', async (c) => {
-    const body = await c.req.json().catch(() => ({})) as { name?: string; description?: string; tags?: string[]; favorite?: boolean };
+    const body = await c.req.json().catch(() => ({})) as { name?: string; description?: string; tags?: unknown; favorite?: boolean };
+    if (body.tags !== undefined && (!Array.isArray(body.tags) || !body.tags.every((item) => typeof item === 'string'))) {
+      return c.json({ error: 'tags must be an array of strings' }, 400);
+    }
     try {
-      const entry = libraryMod.updateLibraryEntry(services.store, c.req.param('id'), body);
+      const entry = libraryMod.updateLibraryEntry(services.store, c.req.param('id'), {
+        name: body.name,
+        description: body.description,
+        favorite: body.favorite,
+        ...(body.tags !== undefined ? { tags: body.tags as string[] } : {}),
+      });
       return c.json(entry);
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 404);
@@ -1317,30 +1407,60 @@ export function buildRoutes(services: AppServices): App {
       return c.json({ error: 'RunningHub 付费批量提交必须显式 confirmPaid/confirmed' }, 400);
     }
     type Target = { shotId: string; promptVersionId?: string };
+    const plan = await renderBatchMod.planRenderBatch(ctx, services.providers, {
+      providerId,
+      ...(body.megapixels !== undefined ? { megapixels: Number(body.megapixels) } : {}),
+    });
+    const planByShot = new Map(plan.shots.map((item) => [item.shotId, item]));
+    const submitted: Array<Record<string, unknown>> = [];
+    const skipped: Array<Record<string, unknown>> = [];
     let targets: Target[] = [];
-    if (Array.isArray(body.shots) && body.shots.length) {
-      targets = body.shots
-        .filter((item) => item && typeof item.shotId === 'string')
-        .map((item) => ({ shotId: String(item.shotId), ...(item.promptVersionId ? { promptVersionId: String(item.promptVersionId) } : {}) }));
-    } else if (Array.isArray(body.shotIds) && body.shotIds.length) {
-      targets = body.shotIds.map((id) => ({ shotId: String(id) }));
+    if ((Array.isArray(body.shots) && body.shots.length) || (Array.isArray(body.shotIds) && body.shotIds.length)) {
+      const rawTargets: Target[] = Array.isArray(body.shots) && body.shots.length
+        ? body.shots
+          .filter((item) => item && typeof item.shotId === 'string' && item.shotId.trim())
+          .map((item) => ({ shotId: String(item.shotId).trim(), ...(item.promptVersionId ? { promptVersionId: String(item.promptVersionId) } : {}) }))
+        : (body.shotIds as unknown[]).map((id) => ({ shotId: String(id).trim() })).filter((item) => Boolean(item.shotId));
+      if (rawTargets.length > 200) return c.json({ error: 'batch size limit is 200 shots' }, 400);
+      const seen = new Set<string>();
+      for (const item of rawTargets) {
+        if (seen.has(item.shotId)) {
+          skipped.push({ shotId: item.shotId, status: 409, reason: '同一批次中重复的镜头 ID' });
+          continue;
+        }
+        seen.add(item.shotId);
+        const planned = planByShot.get(item.shotId);
+        if (!planned) {
+          skipped.push({ shotId: item.shotId, status: 404, reason: '镜头不存在或不在当前剧集' });
+          continue;
+        }
+        if (planned.stage !== 'ready') {
+          const status = planned.stage === 'active' || planned.stage === 'needs_selection' || planned.stage === 'done' ? 409 : 422;
+          skipped.push({ shotId: item.shotId, status, stage: planned.stage, reason: planned.reason });
+          continue;
+        }
+        targets.push({ shotId: item.shotId, ...(item.promptVersionId ? { promptVersionId: item.promptVersionId } : planned.promptVersionId ? { promptVersionId: planned.promptVersionId } : {}) });
+      }
     } else {
-      const plan = await renderBatchMod.planRenderBatch(ctx, services.providers, {
-        providerId,
-        ...(body.megapixels !== undefined ? { megapixels: Number(body.megapixels) } : {}),
-      });
       targets = plan.shots
         .filter((item) => item.stage === 'ready')
         .map((item) => ({ shotId: item.shotId, ...(item.promptVersionId ? { promptVersionId: item.promptVersionId } : {}) }));
     }
     if (targets.length > 200) return c.json({ error: 'batch size limit is 200 shots' }, 400);
+    if (!targets.length) {
+      if (providerId === 'runninghub' && body.expectedJobs !== undefined && Number(body.expectedJobs) !== 0) {
+        return c.json({ error: `expectedJobs=${body.expectedJobs} 与本次实际要提交的 0 个就绪镜头不一致；本次未提交任何任务`, expectedJobs: 0, skipped }, 400);
+      }
+      return c.json({
+        providerId, requested: skipped.length,
+        submittedCount: 0, skippedCount: skipped.length,
+        submitted, skipped,
+      });
+    }
     // A paid batch must state the exact number of tasks the user approved.
     // This is checked before the first submission so a mismatch costs nothing.
     const expectedError = expectedBatchJobsError(providerId, body.expectedJobs, targets.length);
-    if (expectedError) return c.json({ error: expectedError, expectedJobs: targets.length }, 400);
-
-    const submitted: Array<Record<string, unknown>> = [];
-    const skipped: Array<Record<string, unknown>> = [];
+    if (expectedError) return c.json({ error: expectedError, expectedJobs: targets.length, skipped }, 400);
     for (const target of targets) {
       let promptVersionId = target.promptVersionId;
       if (!promptVersionId) {
@@ -1421,11 +1541,13 @@ export function buildRoutes(services: AppServices): App {
   });
   app.post('/api/render/batch/prepare', async (c) => {
     const ctx = p(c);
-    const body = (await c.req.json().catch(() => ({}))) as { providerId?: unknown; megapixels?: unknown };
+    const body = (await c.req.json().catch(() => ({}))) as { providerId?: unknown; megapixels?: unknown; shotIds?: unknown };
     const providerId = typeof body.providerId === 'string' ? body.providerId : ctx.config.default_provider ?? 'runninghub';
+    const shotIds = Array.isArray(body.shotIds) ? body.shotIds.map(String).filter(Boolean) : undefined;
     const result = await renderBatchMod.prepareRenderBatch(ctx, services.providers, {
       providerId,
       ...(body.megapixels !== undefined ? { megapixels: Number(body.megapixels) } : {}),
+      ...(shotIds?.length ? { shotIds } : {}),
     });
     services.bus.emit({ type: 'project.updated' });
     return c.json(result);
@@ -1488,12 +1610,17 @@ export function buildRoutes(services: AppServices): App {
           return { jobId: id, error: error instanceof Error ? error.message : String(error), status: (error as HttpError).status ?? null };
         }
       }));
-      const terminalCount = jobs.filter((j) => j && !j.missing && isRenderJobTerminal(String(j.status) as RenderJob['status'])).length;
+      const isSettled = (j: Snapshot) => Boolean(
+        j && (j.missing === true || 'error' in j && !('id' in j) || isRenderJobTerminal(String(j.status) as RenderJob['status'])),
+      );
+      const terminalCount = jobs.filter(isSettled).length;
       condition = settleAny ? terminalCount > 0 : terminalCount === ids.length;
       if (condition || Date.now() >= deadline || c.req.raw.signal.aborted) break;
       await sleep(Math.min(500, Math.max(50, deadline - Date.now())));
     }
-    const terminalCount = jobs.filter((j) => j && !j.missing && isRenderJobTerminal(String(j.status) as RenderJob['status'])).length;
+    const terminalCount = jobs.filter((j) => Boolean(
+      j && (j.missing === true || ('error' in j && !('id' in j)) || isRenderJobTerminal(String(j.status) as RenderJob['status'])),
+    )).length;
     return c.json({
       settle: settleAny ? 'any' : 'all',
       terminal: condition,
@@ -1627,7 +1754,11 @@ export function buildRoutes(services: AppServices): App {
           takeId = takesMod.listTakes(ctx, shotIdForLookup).filter((take) => take.status === 'candidate').at(-1)?.id ?? '';
         }
         if (!takeId) throw new Error('takeId is required');
-        if (!shotIdForLookup) shotIdForLookup = takesMod.getTake(ctx, takeId).shotId;
+        const targetTake = takesMod.getTake(ctx, takeId);
+        if (shotIdForLookup && shotIdForLookup !== targetTake.shotId) {
+          throw new Error(`take ${takeId} belongs to ${targetTake.shotId}, not ${shotIdForLookup}`);
+        }
+        shotIdForLookup = targetTake.shotId;
         const previousSelected = takesMod.listTakes(ctx, shotIdForLookup).find((take) => take.status === 'selected') ?? null;
         const take = takesMod.selectTake(ctx, takeId, services.bus);
         timelineMod.invalidateShotClips(ctx, take.shotId);
@@ -2084,7 +2215,60 @@ export function buildRoutes(services: AppServices): App {
 
   // --- media file serving --------------------------------------------------
 
+  const inFlightThumbs = new Map<string, Promise<void>>();
+  const serveThumbnail = async (c: Context, ctx: ReturnType<typeof p>, abs: string, isVideo: boolean): Promise<Response> => {
+    let st;
+    try {
+      st = statSync(abs);
+    } catch {
+      return c.json({ error: 'file not found' }, 404);
+    }
+    if (!st.isFile()) return c.json({ error: 'not a file' }, 400);
+    const reqWidth = Number(c.req.query('w') ?? 320);
+    const width = Number.isFinite(reqWidth) ? Math.min(640, Math.max(96, Math.round(reqWidth))) : 320;
+    const key = createHash('sha1').update(`${abs}|${st.size}|${st.mtimeMs}|${width}`).digest('hex');
+    const thumbDir = join(ctx.paths.cache, 'thumbs');
+    const thumbAbs = join(thumbDir, `${key}.jpg`);
+    const cached = await access(thumbAbs).then(() => true, () => false);
+    if (!cached) {
+      let pending = inFlightThumbs.get(key);
+      if (!pending) {
+        pending = (async () => {
+          await mkdir(thumbDir, { recursive: true });
+          await services.ffmpeg.makeThumbnail(abs, thumbAbs, width);
+        })();
+        inFlightThumbs.set(key, pending);
+        pending.finally(() => inFlightThumbs.delete(key));
+      }
+      try {
+        await pending;
+      } catch {
+        // If FFmpeg is missing or fails, fall back to the original image file
+        // (never serve a raw video binary to an <img> tag).
+        if (!isVideo) return serveLocalFile(c, abs);
+        return c.json({ error: 'thumbnail unavailable' }, 404);
+      }
+    }
+    const res = serveLocalFile(c, thumbAbs);
+    if (res.status === 200) {
+      res.headers.set('Cache-Control', 'public, max-age=86400, immutable');
+    }
+    return res;
+  };
+
   app.get('/api/media/:id', (c) => serveMedia(p(c), c));
+  app.get('/api/media/:id/thumb', async (c) => {
+    const ctx = p(c);
+    const media = assetsMod.getMedia(ctx, c.req.param('id'));
+    if (media.kind === 'audio') return c.json({ error: 'audio has no visual thumbnail' }, 404);
+    let abs: string;
+    try {
+      abs = ctx.resolveProjectPath(media.fileName);
+    } catch {
+      return c.json({ error: 'invalid media path' }, 400);
+    }
+    return serveThumbnail(c, ctx, abs, media.kind === 'video');
+  });
 
   // Take video playback (Range-supported, for Take Review / A-B compare).
   app.get('/api/takes/:id/video', (c) => {
@@ -2117,6 +2301,19 @@ export function buildRoutes(services: AppServices): App {
       return c.json({ error: 'invalid path' }, 400);
     }
     return serveLocalFile(c, abs);
+  });
+  app.get('/api/file-thumb/*', async (c) => {
+    const ctx = p(c);
+    const rel = c.req.path.slice('/api/file-thumb/'.length);
+    if (!rel) return c.json({ error: 'missing path' }, 400);
+    let abs: string;
+    try {
+      abs = ctx.resolveProjectPath(decodeURIComponent(rel));
+    } catch {
+      return c.json({ error: 'invalid path' }, 400);
+    }
+    const isVideo = /\.(mp4|webm|mov|mkv|avi)$/i.test(abs);
+    return serveThumbnail(c, ctx, abs, isVideo);
   });
 
   // --- provider ------------------------------------------------------------

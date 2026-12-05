@@ -1,15 +1,13 @@
-# RunningHub AI Apps（H3Mise 路由备忘）
+# RunningHub AI Apps（H3Mise 工作流配置参考）
 
-> 只记录 appId、节点映射和调用顺序；**不记录 API Key、Cookie、`.env`**。
+> 只说明工作流配置方式、节点映射与调用顺序；**不记录 API Key、Cookie、`.env`**。
 > Key 只在 H3Mise 设置页输入；需要真实渲染时再走 Preflight + 明确确认。
 
 ## 新用户做 MV
 
-优先阅读 [MV 起步包](../MV_STARTER_KIT/README.md)及[叙事与音频锁定工作流](../MV_STARTER_KIT/02-RunningHub工作流.md)。其中记录了 2026-11-01 核对的两套配置：叙事 `2114228323600650242`、原音频对口型 `2116366903353630721`，以及后者完整干声≤14秒、无外置duration节点的用法。
+优先阅读 [MV 起步包](../MV_STARTER_KIT/README.md)及[叙事与音频锁定工作流](../MV_STARTER_KIT/02-RunningHub工作流.md)。
 
-工作流映射保存在本机全局 Provider 配置，切换项目保留。新用户用自己的账号添加并检测。
-
-下方“2026-10-29”部分是旧接入快照，状态仅代表当日记录，不能作为当前默认配置。当前状态以设置页、`get_provider_profile`或工作流API返回为准。
+工作流映射保存在本机全局 Provider 配置，切换项目保留。新用户请使用自己账号可访问的 AI App 添加并运行节点检测；当前生效状态以设置页、`get_provider_profile` 或工作流 API 返回为准。
 
 ## 启动顺序（每次开机/重启）
 
@@ -22,7 +20,7 @@ curl -sS http://127.0.0.1:4789/api/health
 2. 如果连不上，先启动 H3Mise（幂等；已在运行会直接返回）：
 
 ```bash
-cd /data/code/H3Mise
+cd <path-to-h3mise>
 node scripts/h3mise.mjs status --json
 node scripts/h3mise.mjs up --json     # 已在运行则不会重复 install/启动
 ```
@@ -31,27 +29,21 @@ node scripts/h3mise.mjs up --json     # 已在运行则不会重复 install/启�
 
 3. 等 health 返回 `{"ok":true,...}` 后，再发任何 provider/API 请求；**不要一上来就发 API 或付费任务**。
 
-## 当前 H3Mise 配置（2026-10-29）
+## 典型三类工作流分工（示意）
 
-- 区域：`cn`
-- 主 App：`2114228323600650242`（多参考 Ref2VA）
-  - 状态：`nodes_detected`（17 个节点；还没有真实渲染确认）
+- 区域：按账号站点选择 `cn`（`runninghub.cn`）或 `global`（`runninghub.ai`）
+- **主工作流（Primary App，如多参考 Ref2VA）**
   - 支持模式：`t2va`, `ref2va`, `vref2va`
-  - 节点：prompt `250`；aspect_ratio/megapixels `115`；duration `222`；
-    images `231–239`（9）；audio `247–249`（3）；reference video `251`。
-- 输出像素支持 `0.6/0.8/1.0/1.2/1.4/1.6/1.8/2.0/2.0736 MP`。default（24G）实测约 1.4 MP 边界；2.0 MP 建议使用 `plus`（48G）或 `ultra`（84G）。显存不足时先降低 MP，再升级实例；更高显存更贵。
-- Frame App：`2114235428827131905`（首尾帧 I2VA/L2VA/FL2VA）
-  - 状态：`nodes_detected`
+  - 典型字段：提示词、画幅/像素（aspect_ratio/megapixels）、时长（duration）、参考图片槽、参考音频槽、参考视频槽；具体 `nodeId` 请以自动检测（`verify`）为准。
+  - 输出像素按工作流支持档位选择（如 `0.6–2.0736 MP`）；显存不足时优先降低 MP，再考虑更高规格实例。
+- **首尾帧工作流（Frame App，独立配置）**
   - 支持模式：`i2va`, `l2va`, `fl2va`
-  - 节点：prompt `250`；first frame `231`；last frame `232`；
-    aspect_ratio/megapixels `115`；duration `222`。
-- 附加 App：`2114222578872176641`（单纯换脸）
-  - `apps[]` 条目现在必须拥有自己的 `inputs / nodes / capabilities / verification`；只填 appId 的条目是“未映射”，不能被设为当前工作流。
-  - 通过 workflow API/MCP 保存并检测后才能启用；主 profile 的节点绝不会借给这个 App。
-  - 节点：prompt `310`；aspect_ratio/megapixels `308`；image `322`；video `359`。
-  - 映射完成后支持 `faceswap` 模式：恰好一张人脸图 + 一个源视频，不接受参考音频，成片保留源音频；视频时长/大小上限可在该 workflow 的 `capabilities.maxVideoSeconds / maxVideoBytes` 中声明。
+  - 典型字段：提示词、首帧（first frame）、尾帧（last frame）、画幅/像素、时长。
+- **附加独立工作流（如 `faceswap` 换脸 App）**
+  - `apps[]` 条目必须拥有自己独立的 `inputs / nodes / capabilities / verification`；只填 `appId` 的条目是未映射状态，不能被设为当前工作流。
+  - 通过 workflow API/MCP 保存并检测后才能启用；主 profile 的节点绝不会借给附加 App。
+  - `faceswap` 模式：恰好一张人脸图 + 一个源视频，不接受参考音频，成片保留源音频；视频时长/大小上限可在该 workflow 的 `capabilities.maxVideoSeconds / maxVideoBytes` 中声明。
   - **不要把它设成 primary/frame App**；它是独立 workflow，按模式解析并单独排队。
-  - **2026-10-29 已定位并修复**：`face-swap-2114222` 按 `kind: "faceswap"`、`refImages [322]`、`refVideos [359]`、`refAudios []` 保存并 verify 后，即使视频槽位的 fieldData 含 `None`，也会保留 faceswap 能力；旧数据在读取时自动修复模式列表。重启服务后 `preview mode:"faceswap"` 可正常预览。
 
 > `nodes_detected` 只代表节点已发现，不等于真实渲染已验证。第一次真实提交成功后才能标记 `verified`。
 
@@ -73,7 +65,7 @@ curl -sS http://127.0.0.1:4789/api/providers/runninghub/workflows
 # 保存 workflow（可先只填 appId；此时 runnable=false）
 curl -sS -X POST http://127.0.0.1:4789/api/providers/runninghub/workflows \
   -H 'Content-Type: application/json' -H "Cookie: h3mise_session=..." \
-  -d '{"id":"face","name":"换脸","appId":"2114222578872176641"}'
+  -d '{"id":"face","name":"换脸","appId":"<YOUR_FACESWAP_APP_ID>"}'
 
 # 检测这个 App 自己的节点（免费，不提交渲染）
 curl -sS -X POST http://127.0.0.1:4789/api/providers/runninghub/workflows/face/verify \

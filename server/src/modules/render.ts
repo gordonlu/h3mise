@@ -146,12 +146,12 @@ export class RenderQueue {
    * resolver so a queued App can never change mid-flight. */
   private providerFor(job: RenderJob) {
     const registry = this.registry as ProviderRegistry & {
-      getForSubmission?: (id: string, mode: H3Mode | undefined, appId?: string | null) => import('../providers/types.js').VideoProvider | undefined;
+      getForSubmission?: (id: string, mode: H3Mode | undefined, appId?: string | null, workflowId?: string | null) => import('../providers/types.js').VideoProvider | undefined;
     };
     if (typeof registry.getForSubmission === 'function') {
-      return registry.getForSubmission(job.provider, job.requestSnapshot?.mode, job.requestSnapshot?.aiAppId);
+      return registry.getForSubmission(job.provider, job.requestSnapshot?.mode, job.requestSnapshot?.aiAppId, job.requestSnapshot?.workflowId);
     }
-    return this.registry.get(job.provider, job.requestSnapshot?.mode);
+    return this.registry.get(job.provider, job.requestSnapshot?.mode, job.requestSnapshot?.workflowId);
   }
 
   private providerLimit(provider: string): number {
@@ -581,7 +581,7 @@ export class RenderQueue {
     if (!p) throw new Error('project unavailable for retry');
     if (!job.requestSnapshot) throw new Error('cannot retry: request snapshot missing');
     const active = this.findActiveIntent(p, job.shotId, job.renderIntentHash, job.requestSnapshot);
-    if (active) throw new Error(`a render job for this exact intent is already active (${active.id}) �?wait for it to finish`);
+    if (active) throw new Error(`a render job for this exact intent is already active (${active.id}) — wait for it to finish`);
     // A provider task id means RunningHub already accepted (and may already
     // have charged for) this render. A local polling/network failure must be
     // reconciled against that SAME remote task instead of submitting another
@@ -743,18 +743,25 @@ export class RenderQueue {
     }
   }
 
+  private isTerminated(projectId: string, jobId: string): boolean {
+    if (this.stoppedProjects.has(projectId)) return true;
+    const latest = this.getJob(projectId, jobId);
+    return !latest || TERMINAL_STATUSES.includes(latest.status);
+  }
+
   private async process(job: RenderJob): Promise<void> {
     // P1: resolve the owning project even when the UI switched away 鈥?a bare
     // ctxFor() returns null after the switch and silently dropped the job.
     const p = await this.pipelineCtx(job.projectId);
     if (!p) return;
+    if (this.isTerminated(job.projectId, job.id)) return;
     const provider = this.providerFor(job);
     if (!provider) {
       await this.fail(job, 'provider not found: ' + job.provider);
       return;
     }
     try {
-      if (this.stoppedProjects.has(job.projectId)) return;
+      if (this.isTerminated(job.projectId, job.id)) return;
       // 1) Upload references if we have a fresh job (no handle yet).
       if (!this.handles.has(runKey(job.projectId, job.id)) && job.requestSnapshot) {
         // LOCAL_QUEUED is only waiting for a provider slot. Start elapsed
@@ -765,11 +772,16 @@ export class RenderQueue {
         this.bus.emit({ type: 'render.job.updated', projectId: job.projectId, jobId: job.id, shotId: job.shotId, status: 'UPLOADING' });
         const uploads: Record<string, string> = {};
         for (const ref of job.requestSnapshot.references) {
+          if (this.isTerminated(job.projectId, job.id)) return;
           const asset = getMedia(p, ref.assetId);
           const abs = p.resolveProjectPath(asset.fileName);
           const uploaded = await provider.uploadAsset(asset, abs);
+          if (this.isTerminated(job.projectId, job.id)) return;
           uploads[ref.assetId] = uploaded.providerRef;
         }
+        // Recheck before entering SUBMITTING so a cancel() during UPLOADING
+        // never falls through into a paid provider.submit().
+        if (this.isTerminated(job.projectId, job.id)) return;
         this.saveStatus(job.projectId, job.id, 'SUBMITTING');
         const prompt = getPrompt(p, job.promptVersionId);
         const submissionKey = runKey(job.projectId, job.id);
@@ -819,7 +831,7 @@ export class RenderQueue {
         // mapping is executable 鈫?profile becomes 'verified'.
         if (job.provider !== 'mock') {
           if (job.provider === 'runninghub') {
-            this.registry.confirmSubmission(job.requestSnapshot!.aiAppId, job.requestSnapshot?.mode);
+            this.registry.confirmSubmission(job.requestSnapshot!.aiAppId, job.requestSnapshot?.mode, job.requestSnapshot?.workflowId);
           } else {
             try {
               this.registry.confirmProviderVerified(job.provider);
@@ -838,6 +850,7 @@ export class RenderQueue {
         await this.pollUntilDone(job);
       }
     } catch (e) {
+      if (this.isTerminated(job.projectId, job.id)) return;
       if (e instanceof ProviderError) {
         if (e.retry?.reason === 'provider_capacity' && !this.handles.has(runKey(job.projectId, job.id))) {
           this.deferForProviderCapacity(job, e);

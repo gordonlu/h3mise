@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 
 // Minimal dependency-free MCP stdio bridge for the local H3Mise REST API.
-// Paid submission requires an explicit per-call confirmation. Deletion and
-// Take selection remain explicit decisions in the H3Mise UI.
+// Paid submission requires explicit per-call confirmation (confirmPaid=true
+// plus exact expectedJobs for RunningHub batches). Set H3MISE_MCP_PROFILE=compact
+// to expose only the 10 high-leverage super-tools (~5KB schema vs ~60KB full).
 
 import { createInterface } from 'node:readline';
 import { execFile } from 'node:child_process';
@@ -605,12 +606,51 @@ const tools = [
   // --- Agent Cockpit: status, resume, handoff -----------------------------
   {
     name: 'get_production_cockpit',
-    description: 'ONE compact call for whole-project status and resuming work: phase, stage counts, per-shot rows (prompt/preflight/job/take/timeline ids), active jobs with provider task ids, review queue with poster/video URLs, active auto-produce run, blockers, concrete nextActions with ready-to-use tool args, and restart-safe recovery info. Call this FIRST in a new/interrupted session instead of many list_* calls. sections optionally trims to named top-level keys (e.g. "shots,activeJobs,reviewQueue,nextActions").',
+    description: 'ONE compact call for whole-project status and resuming work. Pass format="tsv" or onlyActionable=true for large (20-60+ shot) projects to cut payload size ~10x (~2KB instead of ~30KB) and fold completed shots. sections optionally trims to named top-level keys.',
     inputSchema: objectSchema({
       sections: { type: 'string', description: 'Optional comma-separated top-level sections to include (base identity/progress always included).' },
       providerId: { type: 'string', enum: ['mock', 'runninghub', 'comfyui'] },
+      format: { type: 'string', enum: ['json', 'compact', 'tsv'], description: 'Use "tsv" or "compact" for minimal context footprint.' },
+      onlyActionable: { type: 'boolean', description: 'Fold completed/on-timeline shots and return only shots needing action.' },
     }),
     annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'sync_project_spec',
+    description: 'Declarative ONE-SHOT sync for story, beats/shots, shotDefaults, per-shot patches, mediaPaths, fan-out bindings, prompts, and optional prepareBatch. Collapses 12-20 sequential planning/asset/prepare calls into a single <1KB roundtrip.',
+    inputSchema: objectSchema({
+      story: { type: 'object', additionalProperties: true },
+      beats: { type: 'array', items: { type: 'object', additionalProperties: true } },
+      beatsMode: { type: 'string', enum: ['replace', 'append'] },
+      createMissingShots: { type: 'boolean' },
+      shotDefaults: { type: 'object', additionalProperties: true },
+      shots: { type: 'array', items: { type: 'object', additionalProperties: true } },
+      mediaPaths: { type: 'array', items: { type: 'string' } },
+      bindings: { type: 'array', items: { type: 'object', additionalProperties: true } },
+      prompts: { type: 'array', items: { type: 'object', additionalProperties: true } },
+      prepareBatch: { type: 'boolean' },
+      providerId: { type: 'string', enum: ['mock', 'runninghub', 'comfyui'] },
+      megapixels: { type: 'number' },
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'run_agent_pipeline',
+    description: 'Execute a deterministic sequence of non-paid steps in ONE call (prepare_render_batch, select_latest_candidates, select_takes, quick_build_timeline, run_film_check, export_timeline, export_handoff, save_production_plan). Stops early on blocker and returns a compact summary receipt.',
+    inputSchema: objectSchema({
+      steps: { type: 'array', items: { type: 'object', additionalProperties: true }, description: 'Ordered array of step objects, each with an "op" field.' },
+    }, ['steps']),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'h3mise_call',
+    description: 'Dynamic dispatcher / discovery escape hatch for compact MCP mode: pass {discover:"keyword"} to search all 100+ underlying H3Mise tools and their schemas on demand, or {tool:"<name>", args:{...}} to invoke any tool directly.',
+    inputSchema: objectSchema({
+      discover: { type: 'string', description: 'Keyword filter to list matching tool names and concise parameter lists.' },
+      tool: { type: 'string', description: 'Exact tool name to invoke.' },
+      args: { type: 'object', additionalProperties: true, description: 'Arguments object for the target tool.' },
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   },
   {
     name: 'export_production_handoff',
@@ -683,8 +723,12 @@ const tools = [
   },
   {
     name: 'prepare_render_batch',
-    description: 'One call to compile missing/stale deterministic Prompts AND run Preflight for every eligible Shot in the batch plan. Returns prepared[] and skipped[] plus the refreshed plan. Never submits renders.',
-    inputSchema: objectSchema({ providerId: { type: 'string', enum: ['mock', 'runninghub', 'comfyui'] }, megapixels: { type: 'number' } }),
+    description: 'One call to compile missing/stale deterministic Prompts AND run Preflight for every eligible Shot in the batch plan (or scoped shotIds[]). Returns prepared[] and skipped[] plus the refreshed plan. Never submits renders.',
+    inputSchema: objectSchema({
+      providerId: { type: 'string', enum: ['mock', 'runninghub', 'comfyui'] },
+      megapixels: { type: 'number' },
+      shotIds: { type: 'array', items: { type: 'string' }, description: 'Optional scope list of shot IDs to prepare.' },
+    }),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
@@ -819,10 +863,12 @@ const tools = [
   // --- Impact analysis + scoped remake ------------------------------------
   {
     name: 'get_impact_analysis',
-    description: 'Current-state staleness report across all shots after asset/prompt/duration/plan changes: per-shot impactLevel (in_flight/regenerate/recheck/review/up_to_date/ready/not_started), exact stale flags and reasons, artifact IDs, and scoped shot lists (remakeShotIds/prepareShotIds/reviewShotIds). Use this to avoid a wasteful full re-production.',
+    description: 'Current-state staleness report across all shots or a scoped subset. Pass format="tsv" and/or onlyActionable=true for compact LLM context output.',
     inputSchema: objectSchema({
       assetId: stringProp('Optional: scope to shots currently bound to this media asset.'),
       shotIds: { type: 'array', items: { type: 'string' }, description: 'Optional scope list (comma list is also accepted by REST).' },
+      format: { type: 'string', enum: ['json', 'tsv'] },
+      onlyActionable: { type: 'boolean' },
     }),
     annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
@@ -834,12 +880,13 @@ const tools = [
   },
   {
     name: 'remake_shots',
-    description: 'Scoped partial remake: recompile stale Prompts/Preflights and submit renders ONLY for the given shotIds, or by default for impact-analysis regenerateShotIds. Existing Takes and unaffected shots are preserved; active-job and duplicate gates still apply. Paid providers require confirmPaid=true. Returns prepared/submitted/skipped.',
+    description: 'Scoped partial remake: recompile stale Prompts/Preflights and submit renders ONLY for the given shotIds, or by default for impact-analysis remakeShotIds. Existing Takes and unaffected shots are preserved; active-job and duplicate gates still apply. Paid providers require confirmPaid=true; RunningHub also requires expectedJobs equal to the exact number of eligible shots about to be remade. Returns prepared/submitted/skipped.',
     inputSchema: objectSchema({
       shotIds: { type: 'array', items: { type: 'string' } },
       providerId: { type: 'string', enum: ['mock', 'runninghub', 'comfyui'] },
       megapixels: { type: 'number', enum: [0.6, 0.8, 1, 1.2, 1.4, 1.6, 1.8, 2, 2.0736] },
       confirmPaid: { type: 'boolean' },
+      expectedJobs: { type: 'integer', minimum: 1, description: 'Required for RunningHub: must match the exact number of eligible shots about to be remade.' },
     }),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   },
@@ -1051,6 +1098,8 @@ function cockpitQuery(args = {}) {
   const query = new URLSearchParams();
   if (args.sections) query.set('sections', Array.isArray(args.sections) ? args.sections.join(',') : String(args.sections));
   if (args.providerId) query.set('providerId', String(args.providerId));
+  if (args.format) query.set('format', String(args.format));
+  if (args.onlyActionable === true) query.set('onlyActionable', '1');
   const suffix = query.toString();
   return `/api/agent/cockpit${suffix ? `?${suffix}` : ''}`;
 }
@@ -1319,6 +1368,29 @@ async function callTool(name, args = {}) {
 
     // --- Agent Cockpit ------------------------------------------------------
     case 'get_production_cockpit': return api('GET', cockpitQuery(args));
+    case 'sync_project_spec': return api('POST', '/api/agent/sync', args);
+    case 'run_agent_pipeline': {
+      if (!Array.isArray(args.steps) || !args.steps.length) throw new Error('steps[] is required');
+      return api('POST', '/api/agent/pipeline', { steps: args.steps });
+    }
+    case 'h3mise_call': {
+      if (args.discover !== undefined) {
+        const q = String(args.discover ?? '').trim().toLowerCase();
+        const matched = tools
+          .filter((t) => t.name !== 'h3mise_call' && (!q || t.name.toLowerCase().includes(q) || t.description.toLowerCase().includes(q)))
+          .slice(0, 30)
+          .map((t) => ({
+            name: t.name,
+            params: Object.keys(t.inputSchema?.properties ?? {}),
+            required: t.inputSchema?.required ?? [],
+            summary: t.description.slice(0, 140),
+          }));
+        return { totalTools: tools.length, matchedCount: matched.length, tools: matched };
+      }
+      const target = requireString(args, 'tool');
+      if (target === 'h3mise_call') throw new Error('recursive h3mise_call is not allowed');
+      return callTool(target, args.args && typeof args.args === 'object' ? args.args : {});
+    }
     case 'export_production_handoff': return api('POST', '/api/agent/handoff', {
       write: true,
       ...(args.providerId ? { providerId: args.providerId } : {}),
@@ -1385,6 +1457,7 @@ async function callTool(name, args = {}) {
     case 'prepare_render_batch': return api('POST', '/api/render/batch/prepare', {
       providerId: args.providerId ?? 'mock',
       ...(args.megapixels !== undefined ? { megapixels: args.megapixels } : {}),
+      ...(Array.isArray(args.shotIds) && args.shotIds.length ? { shotIds: args.shotIds } : {}),
     });
     case 'submit_render_batch': {
       const providerId = typeof args.providerId === 'string' && args.providerId.trim() ? args.providerId.trim() : 'mock';
@@ -1472,6 +1545,8 @@ async function callTool(name, args = {}) {
       const query = new URLSearchParams();
       if (args.assetId) query.set('assetId', String(args.assetId));
       if (Array.isArray(args.shotIds) && args.shotIds.length) query.set('shotIds', args.shotIds.map(String).join(','));
+      if (args.format) query.set('format', String(args.format));
+      if (args.onlyActionable === true) query.set('onlyActionable', '1');
       const suffix = query.toString();
       return api('GET', `/api/agent/impact${suffix ? `?${suffix}` : ''}`);
     }
@@ -1480,15 +1555,28 @@ async function callTool(name, args = {}) {
       return api('POST', '/api/agent/impact/preview', { descriptor: args.descriptor });
     }
     case 'remake_shots': {
-      const providerId = typeof args.providerId === 'string' && args.providerId.trim() ? args.providerId.trim() : 'mock';
-      if (providerId !== 'mock' && args.confirmPaid !== true) {
+      const providerId = typeof args.providerId === 'string' && args.providerId.trim() ? args.providerId.trim() : undefined;
+      if (providerId && providerId !== 'mock' && args.confirmPaid !== true) {
         throw new Error('confirmPaid=true is required for every paid remake submission');
       }
+      const uniqueExplicit = Array.isArray(args.shotIds)
+        ? [...new Set(args.shotIds.map(String).filter(Boolean))]
+        : null;
+      if (providerId === 'runninghub') {
+        const expected = Number(args.expectedJobs);
+        if (!Number.isInteger(expected) || expected < 1) {
+          throw new Error('expectedJobs must be the exact positive number of Shots about to be remade for RunningHub; nothing was submitted');
+        }
+        if (uniqueExplicit !== null && expected !== uniqueExplicit.length) {
+          throw new Error(`expectedJobs=${expected} does not match the explicit ${uniqueExplicit.length} target(s); nothing was submitted`);
+        }
+      }
       return api('POST', '/api/agent/remake', {
-        ...(Array.isArray(args.shotIds) ? { shotIds: args.shotIds } : {}),
-        providerId,
+        ...(uniqueExplicit !== null ? { shotIds: uniqueExplicit } : {}),
+        ...(providerId ? { providerId } : {}),
         ...(args.megapixels !== undefined ? { megapixels: args.megapixels } : {}),
         ...(args.confirmPaid === true ? { confirmPaid: true } : {}),
+        ...(args.expectedJobs !== undefined ? { expectedJobs: Number(args.expectedJobs) } : {}),
       });
     }
 
@@ -1579,9 +1667,17 @@ async function handle(message) {
       case 'ping':
         result(message.id, {});
         return;
-      case 'tools/list':
-        result(message.id, { tools });
+      case 'tools/list': {
+        const profile = (process.env.H3MISE_MCP_PROFILE ?? 'full').toLowerCase();
+        const compactNames = new Set([
+          'get_production_cockpit', 'sync_project_spec', 'submit_render_batch', 'wait_render_jobs',
+          'get_impact_analysis', 'remake_shots', 'run_agent_pipeline', 'wait_background_job',
+          'prepare_take_review', 'h3mise_call',
+        ]);
+        const listed = profile === 'compact' ? tools.filter((t) => compactNames.has(t.name)) : tools;
+        result(message.id, { tools: listed });
         return;
+      }
       case 'tools/call': {
         const name = message.params?.name;
         if (typeof name !== 'string') throw new Error('tool name is required');

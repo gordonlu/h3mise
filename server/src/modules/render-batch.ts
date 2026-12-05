@@ -74,7 +74,10 @@ export async function planRenderBatch(
     const dependency = renderReadiness(p, shot);
     const prompt = listPrompts(p, shot.id).filter((item) => item.stage === 'final').at(-1) ?? null;
     const mode = (shot.h3Mode ?? prompt?.h3Mode ?? 't2va') as H3Mode;
-    const selected = p.db.get<{ id: string; created_at: string }>("SELECT id, created_at FROM takes WHERE shot_id = ? AND status = 'selected' LIMIT 1", [shot.id]);
+    const selected = p.db.get<{ id: string; created_at: string; duration: number; prompt_version_id: string | null }>(
+      "SELECT id, created_at, duration, prompt_version_id FROM takes WHERE shot_id = ? AND status = 'selected' LIMIT 1",
+      [shot.id],
+    );
     const candidates = p.db.get<{ n: number; newest: string | null }>("SELECT COUNT(*) AS n, MAX(created_at) AS newest FROM takes WHERE shot_id = ? AND status = 'candidate'", [shot.id]);
     const candidateCount = candidates?.n ?? 0;
     const active = p.db.get<{ n: number }>(
@@ -85,16 +88,25 @@ export async function planRenderBatch(
     const newestBindingAt = p.db.get<{ created_at: string }>('SELECT created_at FROM reference_bindings WHERE shot_id = ? ORDER BY created_at DESC LIMIT 1', [shot.id])?.created_at ?? null;
     const selectedFresh = Boolean(selected && (!newestBindingAt || selected.created_at >= newestBindingAt));
     const candidatesFresh = candidateCount > 0 && (!newestBindingAt || (candidates?.newest ?? '') >= newestBindingAt);
-    // A selected Take only stays "done" while the Prompt/production inputs and
-    // its duration still match. Mid-production edits must fall through to
-    // recompile/remake instead of being hidden behind a stale selection.
+    // A selected Take only stays "done" while it matches the latest final
+    // Prompt, the Prompt/production inputs are fresh, and its duration matches.
+    // Recompiling a newer Prompt after a shot edit must not flip an edited shot
+    // back to "done".
     const promptStale = prompt ? promptIsStale(p, shot.id, prompt) : false;
-    const selectedDuration = selected
-      ? p.db.get<{ duration: number }>('SELECT duration FROM takes WHERE id = ?', [selected.id])?.duration ?? null
-      : null;
+    const promptSignatureChanged = Boolean(
+      prompt && (
+        (prompt.referenceSignature && prompt.referenceSignature !== scopedReferenceSignature(p, shot.id, mode))
+        || (prompt.productionSignature && prompt.productionSignature !== shotProductionSignature(shot))
+      ),
+    );
+    const selectedMatchesPrompt = !selected || !prompt
+      ? true
+      : (!selected.prompt_version_id || selected.prompt_version_id === prompt.id)
+        && selected.created_at >= prompt.createdAt;
+    const selectedDuration = selected ? selected.duration : null;
     const selectedDurationMismatch = selectedDuration !== null
       && Math.abs(selectedDuration - shot.durationSeconds) > 0.35;
-    const selectedStillValid = selectedFresh && !promptStale && !selectedDurationMismatch;
+    const selectedStillValid = selectedFresh && selectedMatchesPrompt && !promptStale && !promptSignatureChanged && !selectedDurationMismatch;
 
     let stage: RenderBatchShotStage;
     let reason: string;
@@ -158,6 +170,12 @@ export async function prepareRenderBatch(
   const prepared: RenderBatchPrepareResult['prepared'] = [];
   const skipped: RenderBatchPrepareResult['skipped'] = [];
   for (const item of before.shots.filter((candidate) => !scope || scope.has(candidate.shotId))) {
+    // Never recompile/prepare a shot that already has an active job in flight,
+    // even under a scoped/forced remake, to avoid queueing a duplicate render.
+    if (item.stage === 'active') {
+      skipped.push({ shotId: item.shotId, reason: item.reason });
+      continue;
+    }
     if (!forced && !['needs_prompt', 'needs_preflight', 'blocked'].includes(item.stage)) {
       if (item.stage !== 'ready') skipped.push({ shotId: item.shotId, reason: item.reason });
       continue;

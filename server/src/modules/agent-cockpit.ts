@@ -10,7 +10,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ProjectContext } from '../project-store.js';
 import type { ProviderRegistry } from '../providers/registry.js';
-import { getStory, listBeats } from './story.js';
+import { activeEpisodeId, getStory, listBeats } from './story.js';
 import { listShots } from './shots.js';
 import { getTimeline, listTimelineExports } from './timeline.js';
 import { planRenderBatch } from './render-batch.js';
@@ -155,6 +155,7 @@ function parseReview(reviewJson: string | null): { pictureVerdict?: string; audi
 
 function derivePhase(input: {
   shotCount: number; needsAssets: number; needsPrompt: number; needsPreflight: number;
+  ready: number; waitingDependency: number;
   active: number; candidates: number; selected: number; clips: number; exports: number; blocked: number;
 }): string {
   if (input.shotCount === 0) return 'planning';
@@ -163,9 +164,10 @@ function derivePhase(input: {
   if (input.needsPrompt + input.needsPreflight > 0) return 'preparation';
   if (input.active > 0) return 'rendering';
   if (input.candidates > 0) return 'review';
-  if (input.selected > 0 && input.clips === 0) return 'timeline-assembly';
+  if (input.ready + input.waitingDependency > 0) return 'ready';
+  if (input.selected > 0 && input.clips < input.selected) return 'timeline-assembly';
   if (input.clips > 0 && input.exports === 0) return 'export';
-  if (input.exports > 0) return 'complete';
+  if (input.exports > 0 && input.selected >= input.shotCount) return 'complete';
   return 'ready';
 }
 
@@ -175,6 +177,7 @@ export async function buildCockpit(
   options: { providerId?: string } = {},
 ): Promise<Cockpit> {
   const providerId = options.providerId ?? p.config.default_provider ?? 'mock';
+  const episodeId = activeEpisodeId(p);
   const story = getStory(p);
   const shots = listShots(p);
   const beats = listBeats(p);
@@ -183,12 +186,14 @@ export async function buildCockpit(
   const batch = await planRenderBatch(p, registry, { providerId });
   const overview = await productionOverview(p, registry);
 
-  // --- take grouping -------------------------------------------------------
+  // --- take grouping (scoped to active episode) ----------------------------
   const takeRows = p.db.all<{
     id: string; shot_id: string; status: string; duration: number; poster_path: string | null;
     created_at: string; review_json: string | null;
-  }>(`SELECT id, shot_id, status, duration, poster_path, created_at, review_json
-      FROM takes WHERE status IN ('candidate','selected')`);
+  }>(`SELECT t.id, t.shot_id, t.status, t.duration, t.poster_path, t.created_at, t.review_json
+      FROM takes t
+      JOIN shots s ON s.id = t.shot_id
+      WHERE s.story_id = ? AND t.status IN ('candidate','selected')`, [episodeId]);
   const takesByShot = new Map<string, { candidates: string[]; selected: string | null }>();
   const reviewQueue: CockpitReviewTake[] = [];
   for (const row of takeRows) {
@@ -216,12 +221,14 @@ export async function buildCockpit(
   }
   reviewQueue.sort((a, b) => a.shotOrder - b.shotOrder || a.createdAt.localeCompare(b.createdAt));
 
-  // --- jobs ----------------------------------------------------------------
+  // --- jobs (scoped to active episode) -------------------------------------
   const placeholders = ACTIVE_JOB_STATUSES.map(() => '?').join(',');
   const activeJobRows = p.db.all<JobRow>(
-    `SELECT id, project_id, shot_id, status, provider, provider_task_id, take_id, error, updated_at
-     FROM render_jobs WHERE status IN (${placeholders}) ORDER BY created_at`,
-    ACTIVE_JOB_STATUSES,
+    `SELECT r.id, r.project_id, r.shot_id, r.status, r.provider, r.provider_task_id, r.take_id, r.error, r.updated_at
+     FROM render_jobs r
+     JOIN shots s ON s.id = r.shot_id
+     WHERE s.story_id = ? AND r.status IN (${placeholders}) ORDER BY r.created_at`,
+    [episodeId, ...ACTIVE_JOB_STATUSES],
   );
   const activeJobs = activeJobRows.map(compactJob);
   const activeJobIdsByShot = new Map<string, string[]>();
@@ -231,14 +238,21 @@ export async function buildCockpit(
     activeJobIdsByShot.set(job.shotId, list);
   }
   const recentFailedRows = p.db.all<JobRow>(
-    `SELECT id, project_id, shot_id, status, provider, provider_task_id, take_id, error, updated_at
-     FROM render_jobs WHERE status = 'FAILED' ORDER BY updated_at DESC LIMIT 10`,
+    `SELECT r.id, r.project_id, r.shot_id, r.status, r.provider, r.provider_task_id, r.take_id, r.error, r.updated_at
+     FROM render_jobs r
+     JOIN shots s ON s.id = r.shot_id
+     WHERE s.story_id = ? AND r.status = 'FAILED' ORDER BY r.updated_at DESC LIMIT 10`,
+    [episodeId],
   );
   const recentFailedJobs = recentFailedRows.map(compactJob);
   const succeededCount = p.db.get<{ n: number }>(
-    "SELECT COUNT(*) AS n FROM render_jobs WHERE status IN ('LOCAL_READY','SUCCEEDED')",
+    `SELECT COUNT(*) AS n FROM render_jobs r JOIN shots s ON s.id = r.shot_id WHERE s.story_id = ? AND r.status IN ('LOCAL_READY','SUCCEEDED')`,
+    [episodeId],
   )?.n ?? 0;
-  const failedCount = p.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM render_jobs WHERE status = 'FAILED'")?.n ?? 0;
+  const failedCount = p.db.get<{ n: number }>(
+    `SELECT COUNT(*) AS n FROM render_jobs r JOIN shots s ON s.id = r.shot_id WHERE s.story_id = ? AND r.status = 'FAILED'`,
+    [episodeId],
+  )?.n ?? 0;
 
   // --- active auto-produce run (interrupted one-click pipeline) ------------
   const runRow = p.db.get<{
@@ -299,6 +313,8 @@ export async function buildCockpit(
     needsAssets: counts.needs_assets ?? 0,
     needsPrompt: counts.needs_prompt ?? 0,
     needsPreflight: counts.needs_preflight ?? 0,
+    ready: counts.ready ?? 0,
+    waitingDependency: counts.waiting_dependency ?? 0,
     active: activeJobs.length,
     candidates,
     selected,
@@ -379,17 +395,20 @@ export async function buildCockpit(
   }
 
   if (candidates > 0 || (counts.needs_selection ?? 0) > 0) {
-    // Prefill one suggested selection per shot (newest candidate). The agent
-    // still reviews (reviewQueue/contact sheets) before calling select_takes.
+    // Prefill one suggested selection per shot (newest candidate). Include
+    // remade shots that already have an older selectedTakeId alongside fresh
+    // candidates so selections[] is never empty when candidates exist.
     const selections = shotsOut
-      .filter((s) => !s.selectedTakeId && s.candidateTakeIds.length > 0)
+      .filter((s) => s.candidateTakeIds.length > 0)
       .map((s) => ({ shotId: s.shotId, takeId: s.candidateTakeIds[s.candidateTakeIds.length - 1]! }));
-    add({
-      id: 'review-select', priority: 6, title: `审片并选择 ${selections.length} 个镜头的 Take`,
-      reason: '先看 list_review_queue 的 poster/video 与 prepare_take_review 证据；用户也可直接在 UI 选择/拒绝，Cockpit 会反映结果。确认后用一次批量选择。',
-      tool: 'select_takes', endpoint: 'POST /api/takes/batch-select',
-      args: { selections },
-    });
+    if (selections.length > 0) {
+      add({
+        id: 'review-select', priority: 6, title: `审片并选择 ${selections.length} 个镜头的 Take`,
+        reason: '先看 list_review_queue 的 poster/video 与 prepare_take_review 证据；用户也可直接在 UI 选择/拒绝，Cockpit 会反映结果。确认后用一次批量选择。',
+        tool: 'select_takes', endpoint: 'POST /api/takes/batch-select',
+        args: { selections },
+      });
+    }
   }
 
   const selectedMissingTimeline = shotsOut.filter((s) => s.selectedTakeId && !s.onTimeline);
@@ -438,7 +457,8 @@ export async function buildCockpit(
   // main checkpoint; timeline/export add weight up to 100%.
   const selectedRatio = shots.length ? Math.min(selected, shots.length) / shots.length : 0;
   const timelineRatio = shots.length ? Math.min(timeline.clips.length, shots.length) / shots.length : 0;
-  const percent = exports.length > 0
+  const allShotsReadyOrSelected = shots.length > 0 && selected >= shots.length && timeline.clips.length >= shots.length;
+  const percent = exports.length > 0 && allShotsReadyOrSelected
     ? 100
     : Math.round(Math.max(selectedRatio * 0.8, timelineRatio * 0.9) * 100);
 
@@ -499,6 +519,70 @@ export async function buildCockpit(
       handoff: '/api/agent/handoff',
     },
   };
+}
+
+/** Compact/TSV projection of the cockpit that cuts 60-shot payload size by ~10x
+ * for LLM context windows (folding done shots and using TSV rows). */
+export function formatCockpitView(
+  cockpit: Cockpit,
+  options: { format?: 'json' | 'compact' | 'tsv'; onlyActionable?: boolean } = {},
+): Record<string, unknown> {
+  const format = options.format ?? 'json';
+  const onlyActionable = options.onlyActionable === true;
+  if (format === 'json' && !onlyActionable) return cockpit as unknown as Record<string, unknown>;
+
+  const doneShots = cockpit.shots.filter((s) => s.stage === 'done' && s.onTimeline);
+  const visibleShots = onlyActionable
+    ? cockpit.shots.filter((s) => !(s.stage === 'done' && s.onTimeline))
+    : cockpit.shots;
+  const cleanCell = (v: unknown) => String(v ?? '').replace(/[\t\r\n]+/g, ' ');
+
+  const base: Record<string, unknown> = {
+    schema: format === 'tsv' ? 'agent-cockpit/v1+tsv' : 'agent-cockpit/v1+compact',
+    project: cockpit.project,
+    phase: cockpit.phase,
+    progress: cockpit.progress,
+    stageCounts: cockpit.stageCounts,
+    ...(onlyActionable ? {
+      foldedDone: {
+        count: doneShots.length,
+        first: doneShots[0]?.shotId ?? null,
+        last: doneShots[doneShots.length - 1]?.shotId ?? null,
+      },
+    } : {}),
+    activeJobs: cockpit.activeJobs,
+    blockers: cockpit.blockers,
+    nextActions: cockpit.nextActions.map((a) => ({ id: a.id, tool: a.tool, title: a.title })),
+    recovery: { activeJobIds: cockpit.recovery.activeJobIds, activeRunId: cockpit.recovery.activeRunId },
+  };
+
+  if (format === 'tsv') {
+    const header = 'order\tshotId\tstage\tdur\tprompt\tselected\tcands\tactive\tclip\ttitle';
+    const rows = visibleShots.map((s) => [
+      s.order, s.shotId, s.stage, s.durationSeconds, s.promptVersionId ?? '', s.selectedTakeId ?? '',
+      s.candidateTakeIds.length, s.activeJobIds.length, s.onTimeline ? 1 : 0, cleanCell(s.title),
+    ].join('\t'));
+    base.shotsTsv = [header, ...rows].join('\n');
+    if (cockpit.reviewQueue.length) {
+      const rqHeader = 'shotOrder\tshotId\ttakeId\tdur\tverdict';
+      const rqRows = cockpit.reviewQueue.map((r) => [
+        r.shotOrder, r.shotId, r.takeId, r.durationSeconds, r.pictureVerdict ?? '',
+      ].join('\t'));
+      base.reviewQueueTsv = [rqHeader, ...rqRows].join('\n');
+    }
+    return base;
+  }
+
+  // compact JSON: minimal keys per shot
+  base.shots = visibleShots.map((s) => ({
+    o: s.order, id: s.shotId, st: s.stage, d: s.durationSeconds,
+    ...(s.selectedTakeId ? { sel: s.selectedTakeId } : {}),
+    ...(s.candidateTakeIds.length ? { cands: s.candidateTakeIds } : {}),
+    ...(s.activeJobIds.length ? { jobs: s.activeJobIds } : {}),
+    ...(s.onTimeline ? { tl: 1 } : {}),
+  }));
+  base.reviewQueue = cockpit.reviewQueue.map((r) => ({ o: r.shotOrder, s: r.shotId, t: r.takeId, d: r.durationSeconds }));
+  return base;
 }
 
 // ---------------------------------------------------------------- markdown

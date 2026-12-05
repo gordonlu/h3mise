@@ -2,7 +2,7 @@
 
 > 状态：v1（待评审）· UI 设计稿：[01-ui-design.md](01-ui-design.md)
 >
-> 读者：实现者（含 GPT / DeepSeek 等编码模型）、评审者。本文件是**派活依据**：§16 的每个工作包（WP）都可以单独交给一个模型完成并单独提 PR。
+> 读者：前后端实现者与评审者。§16 列出了模块拆分与验收标准，便于按模块独立交付。
 >
 > 开工前必读：仓库根目录 [`AGENTS.md`](../../AGENTS.md)（付费安全、Shot/Take 不变量、幂等规则）。本文档与 AGENTS.md 冲突时，以 AGENTS.md 为准。
 
@@ -86,7 +86,7 @@ MiniMax Design 的 Canvas Flow 与 ComfyUI 证明了**节点画布**适合表达
 
 ### P2
 
-- 已实现（2026-10）：复制镜头（⌘D）、键盘连线、Studio 默认首页、系列总览画布（`/studio/series`）、参考拆解节点（保存的拆解投影为 `reference` 泳道节点；节点库可选视频并用本地 FFmpeg 创建）、MCP 暴露画布图（`get_canvas_graph` 只读工具）。
+- 已实现：复制镜头（⌘D）、键盘连线、Studio 默认首页、系列总览画布（`/studio/series`）、参考拆解节点（保存的拆解投影为 `reference` 泳道节点；节点库可选视频并用本地 FFmpeg 创建）、MCP 暴露画布图（`get_canvas_graph` 只读工具）。
 - 仍待实现：无（P2 清单完成）。
 
 ## 5. 范围分期
@@ -803,32 +803,32 @@ actions: load(), refreshGraph() (ETag), moveNodes(), toggleCollapse(), select(),
 - 所有颜色用 CSS 变量；在 `[data-theme='dark']` 下检查对比度（文本 ≥ 4.5:1）。
 - 节点 `aria-label`、端口可聚焦；`prefers-reduced-motion` 关闭循环动画。
 
-## 16. 工作包（派活清单）
+## 16. 模块拆分与交付清单
 
-> 约定：每个 WP 一个分支、一个 PR；分支名 `feat/studio-wpXX-<slug>`。"依赖"列中的 WP 合并后才能开始。"规模"为改动面大致描述，不代表时间。
+> 约定：每个工作包（WP）对应独立分支与 PR，分支名 `feat/studio-wpXX-<slug>`。"依赖"列中的 WP 合并后才能开始。"规模"为改动面大致描述，不代表时间。
 
-| WP | 标题 | 依赖 | 主要文件 | 规模 | 建议执行模型 |
-| --- | --- | --- | --- | --- | --- |
-| WP-01 | 共享类型 + 规则表 + 泳道布局纯函数 | — | `shared/src/canvas.ts`、`canvas-rules.ts`、`canvas-layout.ts`、`index.ts`；`server/test/canvas-rules.test.ts`、`canvas-layout.test.ts` | 中，纯函数 | 任一（适合 DS） |
-| WP-02 | 迁移 v22 + 布局/注释 API | WP-01 | `server/src/db/schema.ts`、`server/src/modules/canvas.ts`（layout 部分）、`routes.ts`；`server/test/canvas-layout-api.test.ts` | 中 | 任一 |
-| WP-03 | 图投影 `GET /api/canvas/graph` | WP-01 | `server/src/modules/canvas.ts`（graph 部分）、`routes.ts`；`server/test/canvas-graph.test.ts` | 大，需读懂多个模块 | GPT |
-| WP-04 | 连线命令分发器 | WP-01, WP-03 | `server/src/modules/canvas.ts`（connect 部分）、从 `preflight.ts` 抽出并导出参考上限函数；`server/test/canvas-connect.test.ts` | 大，领域校验多 | GPT |
-| WP-05 | Studio 外壳 + Vue Flow + 只读节点 | WP-03 | `web/package.json`、`router.ts`、`pages/StudioPage.vue`、`studio/StudioCanvas.vue`、`nodes/*`（只读）、`edges/TypedEdge.vue`、`stores/studio.ts`、`studio.css`、`App.vue`（全屏布局） | 大，UI | GPT |
-| WP-06 | 布局持久化 + SSE 同步 | WP-02, WP-05 | `composables/useLayoutPersist.ts`、`useGraphSync.ts` | 中 | 任一 |
-| WP-07 | Inspector 框架 + 只读 Inspector | WP-05 | `studio/inspector/*`（只读版） | 中 | DS |
-| WP-08 | 组件抽取 E1：ShotWorkbench | — | `pages/ShotPage.vue`、`components/director/ShotWorkbench.vue` | 大，回归风险高 | GPT |
-| WP-09 | 组件抽取 E2–E5 | — | Story/Assets/Storyboard/Queue 组件 | 中 ×4（可拆 4 个 PR） | DS |
-| WP-10 | PaidActionDialog + usePaidAction，并迁移 ShotPage 渲染确认 | WP-08 | `composables/usePaidAction.ts`、`studio/overlays/PaidActionDialog.vue`、`ShotWorkbench.vue` | 中，安全关键 | GPT |
-| WP-11 | 可编辑 Inspector + 节点动作 + 连线交互（RolePicker、409 分支、QuickCreate） | WP-04, WP-07, WP-08, WP-09, WP-10 | `studio/inspector/*`、`composables/useConnect.ts`、`useNodeActions.ts`、`overlays/*`、`ContextMenu.vue` | 大 | GPT |
-| WP-12 | 底部 Dock（迷你时间线、队列、问题、AI 请求、日志） | WP-05, WP-09 | `studio/bottom/*` | 中 | DS |
-| WP-13 | LOD + 性能（onlyRenderVisibleElements、懒加载、悬停预览） | WP-05 | `useLod.ts`、`BaseNode.vue` | 中 | 任一 |
-| WP-14 | 运行到此处 + 一键制作可视化（RunPlanCard、幽灵节点） | WP-10, WP-11 | `overlays/RunPlanCard.vue`、`useNodeActions.ts` | 中 | GPT |
-| WP-15 | Storyboard 节点交互 | WP-10, WP-11 | `nodes/StoryboardNode.vue`、`inspector/StoryboardInspector.vue` | 中 | DS |
-| WP-16 | 节点库 / 资产 Dock 拖入创建、文件拖入导入 | WP-11 | `dock/NodeLibrary.vue`、`dock/AssetDock.vue` | 中 | DS |
-| WP-17 | 大纲树 + ⌘K 定位 + 深链 + 快捷键 | WP-05 | `dock/OutlineTree.vue`、`useStudioShortcuts.ts`、`CommandPalette.vue` | 中 | 任一 |
-| WP-18 | 便签/框 + 撤销（布局撤销栈、领域撤销 toast） | WP-02, WP-11 | `nodes/NoteNode.vue`、`FrameNode.vue`、store | 中 | DS |
-| WP-19 | i18n + 主题 + 无障碍检查 | WP-11 起 | `i18n/studio.ts` 等 | 中 | DS |
-| WP-20 | 文档与入口：README（三语）、AGENTS.md「Studio」小节、侧栏入口、手工 QA 清单执行 | 全部 | `README*.md`、`AGENTS.md`、`AppSidebar.vue` | 小 | 任一 |
+| WP | 标题 | 依赖 | 主要文件 | 规模 |
+| --- | --- | --- | --- | --- |
+| WP-01 | 共享类型 + 规则表 + 泳道布局纯函数 | — | `shared/src/canvas.ts`、`canvas-rules.ts`、`canvas-layout.ts`、`index.ts`；`server/test/canvas-rules.test.ts`、`canvas-layout.test.ts` | 中，纯函数 |
+| WP-02 | 迁移 v22 + 布局/注释 API | WP-01 | `server/src/db/schema.ts`、`server/src/modules/canvas.ts`（layout 部分）、`routes.ts`；`server/test/canvas-layout-api.test.ts` | 中 |
+| WP-03 | 图投影 `GET /api/canvas/graph` | WP-01 | `server/src/modules/canvas.ts`（graph 部分）、`routes.ts`；`server/test/canvas-graph.test.ts` | 大，需读懂多个模块 |
+| WP-04 | 连线命令分发器 | WP-01, WP-03 | `server/src/modules/canvas.ts`（connect 部分）、从 `preflight.ts` 抽出并导出参考上限函数；`server/test/canvas-connect.test.ts` | 大，领域校验多 |
+| WP-05 | Studio 外壳 + Vue Flow + 只读节点 | WP-03 | `web/package.json`、`router.ts`、`pages/StudioPage.vue`、`studio/StudioCanvas.vue`、`nodes/*`（只读）、`edges/TypedEdge.vue`、`stores/studio.ts`、`studio.css`、`App.vue`（全屏布局） | 大，UI |
+| WP-06 | 布局持久化 + SSE 同步 | WP-02, WP-05 | `composables/useLayoutPersist.ts`、`useGraphSync.ts` | 中 |
+| WP-07 | Inspector 框架 + 只读 Inspector | WP-05 | `studio/inspector/*`（只读版） | 中 |
+| WP-08 | 组件抽取 E1：ShotWorkbench | — | `pages/ShotPage.vue`、`components/director/ShotWorkbench.vue` | 大，回归风险高 |
+| WP-09 | 组件抽取 E2–E5 | — | Story/Assets/Storyboard/Queue 组件 | 中 ×4（可拆 4 个 PR） |
+| WP-10 | PaidActionDialog + usePaidAction，并迁移 ShotPage 渲染确认 | WP-08 | `composables/usePaidAction.ts`、`studio/overlays/PaidActionDialog.vue`、`ShotWorkbench.vue` | 中，安全关键 |
+| WP-11 | 可编辑 Inspector + 节点动作 + 连线交互（RolePicker、409 分支、QuickCreate） | WP-04, WP-07, WP-08, WP-09, WP-10 | `studio/inspector/*`、`composables/useConnect.ts`、`useNodeActions.ts`、`overlays/*`、`ContextMenu.vue` | 大 |
+| WP-12 | 底部 Dock（迷你时间线、队列、问题、AI 请求、日志） | WP-05, WP-09 | `studio/bottom/*` | 中 |
+| WP-13 | LOD + 性能（onlyRenderVisibleElements、懒加载、悬停预览） | WP-05 | `useLod.ts`、`BaseNode.vue` | 中 |
+| WP-14 | 运行到此处 + 一键制作可视化（RunPlanCard、幽灵节点） | WP-10, WP-11 | `overlays/RunPlanCard.vue`、`useNodeActions.ts` | 中 |
+| WP-15 | Storyboard 节点交互 | WP-10, WP-11 | `nodes/StoryboardNode.vue`、`inspector/StoryboardInspector.vue` | 中 |
+| WP-16 | 节点库 / 资产 Dock 拖入创建、文件拖入导入 | WP-11 | `dock/NodeLibrary.vue`、`dock/AssetDock.vue` | 中 |
+| WP-17 | 大纲树 + ⌘K 定位 + 深链 + 快捷键 | WP-05 | `dock/OutlineTree.vue`、`useStudioShortcuts.ts`、`CommandPalette.vue` | 中 |
+| WP-18 | 便签/框 + 撤销（布局撤销栈、领域撤销 toast） | WP-02, WP-11 | `nodes/NoteNode.vue`、`FrameNode.vue`、store | 中 |
+| WP-19 | i18n + 主题 + 无障碍检查 | WP-11 起 | `i18n/studio.ts` 等 | 中 |
+| WP-20 | 文档与入口：README（三语）、AGENTS.md「Studio」小节、侧栏入口、手工 QA 清单执行 | 全部 | `README*.md`、`AGENTS.md`、`AppSidebar.vue` | 小 |
 
 并行建议：WP-01 → (WP-02 ∥ WP-03) → WP-04；前端 WP-08、WP-09 不依赖后端，可从第一天并行；WP-05 在 WP-03 完成后开始。
 
@@ -901,24 +901,6 @@ actions: load(), refreshGraph() (ETag), moveNodes(), toggleCollapse(), select(),
 | 资产节点过多导致意大利面 | 可读性 | 实体连线 focusOnly、芯片替代、媒体按需出现 |
 | 部分现有路由修改后不发 SSE（如 Beat/绑定 CRUD） | 其他标签页画布不刷新 | 本标签页依赖命令返回值刷新；P1 在这些路由补发 `project.updated`（单独小 PR，需确认不影响 App.vue 的刷新频率） |
 | Vue Flow 1.x → `@xyflow/vue` 2.x 迁移 | 未来升级成本 | 所有 Vue Flow 用法集中在 `StudioCanvas.vue`、`BaseNode.vue`、`PortHandle.vue`、`TypedEdge.vue` 四个文件 |
-
-## 19. 给执行模型的通用指令（派活时粘贴在任务开头）
-
-```text
-你在 H3Mise 仓库中实现「Studio Canvas」的一个工作包。开工前：
-1. 完整阅读仓库根目录 AGENTS.md，以及 docs/studio-canvas/01-ui-design.md 和 02-prd-tech.md。
-2. 只实现分配给你的 WP（编号见 02-prd-tech.md §16），不要顺手实现其他 WP。
-3. 硬性规则：
-   - 画布是领域模型的投影，只持久化布局；不得新增第二份 Beat/Shot/Take 数据。
-   - 连线命令只能调用现有模块函数完成领域修改；不得复制或绕过 Preflight、活动任务锁、参考上限、Provider 能力检查。
-   - 不得新增任何付费后端路径；前端付费调用只能经过 usePaidAction / PaidActionDialog。
-   - 测试只使用 Mock Provider，不得访问网络或需要任何密钥。
-   - 不修改与本 WP 无关的文件；保留现有行为。
-4. 代码风格与周边代码一致：TypeScript strict、Vue 3 <script setup>、Pinia setup store、Hono 路由、node:sqlite、
-   测试用 node:test + tsx 放在 server/test/*.test.ts。注释只写代码本身无法表达的约束。
-5. 交付：通过 pnpm typecheck、pnpm test（前端 WP 还需 pnpm --filter @h3mise/web build）；
-   PR 描述列出完成的验收项（§16.2）与未完成项，前端 WP 附截图。
-```
 
 ## 附录 A：节点 ID / 边 ID 速查
 

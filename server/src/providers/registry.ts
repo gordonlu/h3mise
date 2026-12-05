@@ -491,6 +491,87 @@ function previewReferences(mode: H3Mode): Array<{ asset: MediaAsset; roles: impo
   }
 }
 
+function collectMappedSlots(
+  inputs: unknown,
+  providerParamBindings?: Record<string, { nodeId: string; fieldName: string }>,
+): Array<{ nodeId: string; fieldName: string }> {
+  const seen = new Set<string>();
+  const slots: Array<{ nodeId: string; fieldName: string }> = [];
+  const push = (nodeId: unknown, fieldName: unknown) => {
+    if (typeof nodeId !== 'string' || !nodeId.trim() || typeof fieldName !== 'string' || !fieldName.trim()) return;
+    const key = `${nodeId}:${fieldName}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    slots.push({ nodeId, fieldName });
+  };
+  const walk = (value: unknown) => {
+    if (!value || typeof value !== 'object') return;
+    if (Array.isArray(value)) {
+      for (const item of value) walk(item);
+      return;
+    }
+    const rec = value as Record<string, unknown>;
+    if ('nodeId' in rec && 'fieldName' in rec) {
+      push(rec.nodeId, rec.fieldName);
+      return;
+    }
+    for (const child of Object.values(rec)) walk(child);
+  };
+  walk(inputs);
+  for (const binding of Object.values(providerParamBindings ?? {})) {
+    push(binding?.nodeId, binding?.fieldName);
+  }
+  return slots.sort((a, b) => `${a.nodeId}:${a.fieldName}`.localeCompare(`${b.nodeId}:${b.fieldName}`));
+}
+
+function mappedNodeSignatures(
+  nodes: AiAppProfile['nodes'],
+  inputs: unknown,
+  providerParamBindings?: Record<string, { nodeId: string; fieldName: string }>,
+): Record<string, { nodeName: string; fieldType: string; fieldData: string | null } | null> {
+  const byKey = new Map(nodes.map((node) => [`${node.nodeId}:${node.fieldName}`, node]));
+  const out: Record<string, { nodeName: string; fieldType: string; fieldData: string | null } | null> = {};
+  for (const slot of collectMappedSlots(inputs, providerParamBindings)) {
+    const key = `${slot.nodeId}:${slot.fieldName}`;
+    const found = byKey.get(key);
+    out[key] = found
+      ? { nodeName: found.nodeName, fieldType: found.fieldType, fieldData: found.fieldData ?? null }
+      : null;
+  }
+  return out;
+}
+
+function canPreserveRunningHubVerified(params: {
+  previousStatus: string | undefined;
+  appId: string;
+  previousInputs: unknown;
+  nextInputs: unknown;
+  previousModes?: H3Mode[];
+  nextModes?: H3Mode[];
+  previousNodes: AiAppProfile['nodes'];
+  nextNodes: AiAppProfile['nodes'];
+  providerParamBindings?: Record<string, { nodeId: string; fieldName: string }>;
+}): boolean {
+  if (params.previousStatus !== 'verified') return false;
+  const nextSignatures = mappedNodeSignatures(params.nextNodes, params.nextInputs, params.providerParamBindings);
+  for (const binding of Object.values(params.providerParamBindings ?? {})) {
+    if (!binding?.nodeId || !binding?.fieldName) continue;
+    if (!nextSignatures[`${binding.nodeId}:${binding.fieldName}`]) return false;
+  }
+  const previousSignatures = mappedNodeSignatures(params.previousNodes, params.previousInputs, params.providerParamBindings);
+  return JSON.stringify({
+    appId: params.appId,
+    inputs: params.previousInputs,
+    modes: [...(params.previousModes ?? [])].sort(),
+    nodeSignatures: previousSignatures,
+  }) === JSON.stringify({
+    appId: params.appId,
+    inputs: params.nextInputs,
+    modes: [...(params.nextModes ?? [])].sort(),
+    nodeSignatures: nextSignatures,
+  });
+}
+
 export class ProviderRegistry {
   private providers = new Map<string, VideoProvider>();
   private capsCache = new Map<string, ProviderCapabilities>();
@@ -577,13 +658,19 @@ export class ProviderRegistry {
   }
 
   /** Resolve the provider for a persisted render snapshot. The snapshot's
-   * App ID wins over the current active workflow so a queued paid job can
-   * never silently switch Apps after the user changes Settings mid-queue. */
-  getForSubmission(id: string, mode: H3Mode | undefined, appId?: string | null): VideoProvider | undefined {
-    if (id !== 'runninghub') return this.get(id, mode);
-    const resolved = this.getProfileForMode(mode);
-    if (!appId || resolved?.appId === appId) return this.get(id, mode);
+   * workflowId + App ID win over the current active workflow so a queued paid
+   * job can never silently switch Apps after the user changes Settings mid-queue. */
+  getForSubmission(id: string, mode: H3Mode | undefined, appId?: string | null, workflowId?: string | null): VideoProvider | undefined {
+    if (id !== 'runninghub') return this.get(id, mode, workflowId);
     const profile = this.getProfile();
+    if (workflowId && profile) {
+      const pinned = profile.apps.find((entry) => entry.id === workflowId);
+      if (pinned && (!appId || pinned.appId === appId)) {
+        return new RunningHubAiAppProvider({ apiKey: this.getEffectiveApiKey(), profile: workflowAsProfile(pinned, profile) });
+      }
+    }
+    const resolved = this.getProfileForMode(mode, workflowId);
+    if (!appId || resolved?.appId === appId) return this.get(id, mode, workflowId);
     if (profile) {
       const workflow = profile.apps.find((entry) => entry.appId === appId);
       if (workflow) return new RunningHubAiAppProvider({ apiKey: this.getEffectiveApiKey(), profile: workflowAsProfile(workflow, profile) });
@@ -848,9 +935,17 @@ export class ProviderRegistry {
       const inputs = mapDiscoveredNodes(nodes);
       const modes = inferSupportedModes(inputs, nodes).filter(mode => this.isFrameMode(mode));
       if (!inputs.prompt.nodeId || !modes.length) throw new Error('No unambiguous first/last-frame ports found; inspect the App example before mapping');
-      const preserveVerified = profile.verification.status === 'verified'
-        && JSON.stringify({ appId: profile.appId, inputs: profile.inputs, modes: [...profile.capabilities.supportedModes].sort() })
-          === JSON.stringify({ appId: profile.appId, inputs, modes: [...modes].sort() });
+      const preserveVerified = canPreserveRunningHubVerified({
+        previousStatus: profile.verification.status,
+        appId: profile.appId,
+        previousInputs: profile.inputs,
+        nextInputs: inputs,
+        previousModes: profile.capabilities.supportedModes,
+        nextModes: modes,
+        previousNodes: profile.nodes,
+        nextNodes: nodes,
+        providerParamBindings: profile.providerParamBindings,
+      });
       return this.persistFrameProfile({ ...profile, nodes, inputs,
         capabilities: { ...profile.capabilities, supportedModes: modes,
           maxImageRefs: Number(Boolean(inputs.firstFrame?.nodeId)) + Number(Boolean(inputs.lastFrame?.nodeId)),
@@ -1198,9 +1293,17 @@ export class ProviderRegistry {
     const mapped = mapDiscoveredNodes(nodes);
     const activeWorkflow = current.apps.find((entry) => entry.id === activeId);
     const nextCapabilities = discoveredCapabilities(mapped, nodes, current.capabilities, activeWorkflow?.kind);
-    const preserveVerified = activeWorkflow?.verification?.status === 'verified'
-      && JSON.stringify({ appId: activeWorkflow.appId, inputs: activeWorkflow.inputs, modes: [...(activeWorkflow.capabilities?.supportedModes ?? [])].sort() })
-        === JSON.stringify({ appId: activeWorkflow.appId, inputs: mapped, modes: [...nextCapabilities.supportedModes].sort() });
+    const preserveVerified = canPreserveRunningHubVerified({
+      previousStatus: activeWorkflow?.verification?.status,
+      appId: activeWorkflow?.appId ?? current.appId,
+      previousInputs: activeWorkflow?.inputs,
+      nextInputs: mapped,
+      previousModes: activeWorkflow?.capabilities?.supportedModes,
+      nextModes: nextCapabilities.supportedModes,
+      previousNodes: activeWorkflow?.nodes ?? current.nodes,
+      nextNodes: nodes,
+      providerParamBindings: activeWorkflow?.providerParamBindings ?? current.providerParamBindings,
+    });
     return this.updateWorkflowEvidence(current, activeId, {
       nodes,
       inputs: mapped,
@@ -1227,9 +1330,17 @@ export class ProviderRegistry {
       if (capabilities.supportedModes.includes('faceswap') && ((mapped.refVideos ?? []).filter((slot) => slot.nodeId).length !== 1 || mapped.refImages.filter((slot) => slot.nodeId).length !== 1)) {
         throw new Error('换脸模式需要恰好一个人脸图片槽位和一个源视频槽位');
       }
-      const preserveVerified = workflow.verification?.status === 'verified'
-        && JSON.stringify({ appId: workflow.appId, inputs: workflow.inputs, modes: [...(workflow.capabilities?.supportedModes ?? [])].sort() })
-          === JSON.stringify({ appId: workflow.appId, inputs: mapped, modes: [...capabilities.supportedModes].sort() });
+      const preserveVerified = canPreserveRunningHubVerified({
+        previousStatus: workflow.verification?.status,
+        appId: workflow.appId,
+        previousInputs: workflow.inputs,
+        nextInputs: mapped,
+        previousModes: workflow.capabilities?.supportedModes,
+        nextModes: capabilities.supportedModes,
+        previousNodes: workflow.nodes ?? [],
+        nextNodes: nodes,
+        providerParamBindings: workflow.providerParamBindings,
+      });
       const updated = this.updateWorkflowEvidence(profile, id, {
         nodes,
         inputs: mapped,
@@ -1362,9 +1473,19 @@ export class ProviderRegistry {
   }
 
   /** Confirm the workflow that actually produced a task ID (which may not be
-   * the active one, e.g. faceswap or a frame App). */
-  confirmSubmission(appId: string, mode?: H3Mode): void {
+   * the active one, e.g. faceswap, a shot-pinned workflow, or a frame App). */
+  confirmSubmission(appId: string, mode?: H3Mode, workflowId?: string | null): void {
     try {
+      if (workflowId) {
+        const profile = this.getProfile() ?? defaultAiAppProfile();
+        const pinned = profile.apps.find((entry) => entry.id === workflowId && entry.appId === appId);
+        if (pinned) {
+          this.updateWorkflowEvidence(profile, pinned.id, {
+            verification: { status: 'verified', checkedAt: new Date().toISOString(), note: 'a real render submission succeeded against this workflow' },
+          });
+          return;
+        }
+      }
       if (this.isFrameMode(mode) && this.getFrameProfile()?.appId === appId) {
         this.confirmFrameVerified(appId);
         return;
@@ -1414,6 +1535,14 @@ export class ProviderRegistry {
         const profile = this.getComfyUiProfile();
         this.persistComfyUiProfile({ ...profile, capabilities: merge(profile.capabilities) });
         return;
+      }
+      if (request.workflowId) {
+        const profile = this.getProfile() ?? defaultAiAppProfile();
+        const pinned = profile.apps.find((entry) => entry.id === request.workflowId && entry.appId === request.aiAppId);
+        if (pinned) {
+          this.updateWorkflowEvidence(profile, pinned.id, { capabilities: merge(pinned.capabilities ?? { supportedModes: [] }) });
+          return;
+        }
       }
       if (this.isFrameMode(request.mode)) {
         const profile = this.getFrameProfile();
@@ -1529,8 +1658,14 @@ export class ProviderRegistry {
     }));
     const inputs = mapStoryboardProviderNodes(nodes);
     if (!inputs) throw new Error('未识别到完整的 Prompt、分辨率、参考图节点，请检查 AI App');
-    const preserveVerified = current.verification.status === 'verified'
-      && JSON.stringify({ appId: current.appId, inputs: current.inputs }) === JSON.stringify({ appId: current.appId, inputs });
+    const preserveVerified = canPreserveRunningHubVerified({
+      previousStatus: current.verification.status,
+      appId: current.appId,
+      previousInputs: current.inputs,
+      nextInputs: inputs,
+      previousNodes: current.nodes,
+      nextNodes: nodes,
+    });
     const updated: StoryboardProviderProfile = {
       ...current,
       nodes,
@@ -1601,8 +1736,39 @@ export class ProviderRegistry {
           throw new Error(`节点 ${slot.nodeId} 没有输入字段 ${slot.inputName}`);
         }
       }
-      await provider.probe();
-      const preserveVerified = current.verification.status === 'verified';
+      const { objectInfo } = await provider.probe();
+      let serverSchemaMatches = true;
+      if (objectInfo && typeof objectInfo === 'object' && !Array.isArray(objectInfo)) {
+        const catalog = objectInfo as Record<string, unknown>;
+        const knownClasses = Object.keys(catalog);
+        if (knownClasses.length > 0) {
+          const missingClasses = [...new Set(
+            Object.values(current.workflow)
+              .map((node) => node.class_type)
+              .filter((classType) => classType && !Object.prototype.hasOwnProperty.call(catalog, classType)),
+          )];
+          if (missingClasses.length > 0) {
+            throw new Error(`ComfyUI 服务器缺少工作流节点类型：${missingClasses.join(', ')}`);
+          }
+          for (const slot of slots) {
+            const node = current.workflow[slot.nodeId];
+            const info = node ? catalog[node.class_type] as { input?: { required?: Record<string, unknown>; optional?: Record<string, unknown> } } | undefined : undefined;
+            const required = info?.input?.required;
+            const optional = info?.input?.optional;
+            if (required || optional) {
+              const hasInput = Boolean(
+                (required && Object.prototype.hasOwnProperty.call(required, slot.inputName))
+                || (optional && Object.prototype.hasOwnProperty.call(optional, slot.inputName)),
+              );
+              if (!hasInput) {
+                serverSchemaMatches = false;
+                break;
+              }
+            }
+          }
+        }
+      }
+      const preserveVerified = current.verification.status === 'verified' && serverSchemaMatches;
       return this.persistComfyUiProfile({
         ...current,
         verification: preserveVerified

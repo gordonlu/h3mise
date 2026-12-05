@@ -33,6 +33,18 @@ test('prompt lint accepts official H3 (Sx) + <d>[Language] ...</d> and ignores n
   assert.ok(!issues.some((issue) => issue.key === 'prompt_lint.missing_hair'), 'creature subjects must not require hair/wardrobe');
 });
 
+test('prompt lint allows <d speaker="..."> without start/end and recognizes speaker before punctuation/quotes', () => {
+  const prompt = '镜头中景，柔和侧光，固定机位。角色小红微笑着说道：“<d speaker="小红">[Mandarin] 我们走吧</d>”';
+  const issues = lintPrompt(prompt, {
+    mode: 't2va',
+    durationSeconds: 4,
+    audioLocked: true,
+    primaryEntityKind: 'creature',
+  });
+  assert.ok(!issues.some((i) => i.key === 'prompt_lint.dialogue_internal_attr' && i.severity === 'error'), `speaker without start/end must not emit error: ${JSON.stringify(issues)}`);
+  assert.ok(!issues.some((i) => i.key === 'prompt_lint.dialogue_missing_speaker'), `speaker before 说道：“ must be detected: ${JSON.stringify(issues)}`);
+});
+
 test('stripInternalDialogueAttributes removes speaker/start/end before provider submit', () => {
   const raw = '<Subject 1> speaks: <d speaker="S1" start="0.00" end="6.72">[Mandarin] 你好</d> and <d>[Mandarin] 再见</d>';
   assert.equal(

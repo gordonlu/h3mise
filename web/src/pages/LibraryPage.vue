@@ -6,12 +6,18 @@ import { computed, onMounted, ref } from 'vue';
 import { get, post, patch, del } from '../api/client';
 
 interface Entry { [k: string]: any }
+interface LibraryStats {
+  total?: number;
+  byKind?: Record<string, number>;
+  totalUses?: number;
+}
 const entries = ref<Entry[]>([]);
-const stats = ref<Record<string, number>>({});
+const stats = ref<LibraryStats>({});
 const loading = ref(false);
 const q = ref('');
 const kindFilter = ref('');
 const banner = ref<{ kind: 'ok' | 'err'; text: string } | null>(null);
+const drawerBanner = ref<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
 const KINDS = [
   { v: '', label: '全部' },
@@ -20,6 +26,8 @@ const KINDS = [
   { v: 'scene', label: '场景' },
   { v: 'costume', label: '服装造型' },
   { v: 'prop', label: '道具' },
+  { v: 'vehicle', label: '载具' },
+  { v: 'creature', label: '生物' },
   { v: 'prompt', label: 'Prompt' },
   { v: 'plan', label: '制作方案' },
 ];
@@ -45,29 +53,44 @@ const pubBusy = ref(false);
 const targetShotId = ref('');
 const bindRole = ref('');
 const importBusy = ref(false);
+const actionBusy = ref(false);
 const editTags = ref('');
 const editName = ref('');
+let loadSeq = 0;
+let pubSeq = 0;
 
 const filtered = computed(() => entries.value);
 
 function fileUrl(entry: Entry): string | null {
   return entry.fileRelPath ? `/api/library/${entry.id}/file` : null;
 }
+function mediaType(entry: Entry): 'image' | 'video' | 'audio' | 'none' {
+  if (!entry?.fileRelPath) return 'none';
+  const kind = String(entry.mediaKind || '').toLowerCase();
+  if (kind === 'video' || kind === 'audio' || kind === 'image') return kind;
+  const rel = String(entry.fileRelPath).toLowerCase();
+  if (/\.(mp4|mov|webm|mkv|avi)$/.test(rel)) return 'video';
+  if (/\.(mp3|wav|m4a|aac|flac|ogg)$/.test(rel)) return 'audio';
+  return 'image';
+}
 function markBroken(id: string) { brokenImages.value = new Set([...brokenImages.value, id]); }
 
 async function load() {
+  const seq = ++loadSeq;
   loading.value = true;
   try {
     const params = new URLSearchParams();
     if (q.value.trim()) params.set('q', q.value.trim());
     if (kindFilter.value) params.set('kind', kindFilter.value);
-    const data = await get<{ entries: Entry[]; stats: any }>(`/api/library?${params.toString()}`);
+    const data = await get<{ entries: Entry[]; stats: LibraryStats }>(`/api/library?${params.toString()}`);
+    if (seq !== loadSeq) return;
     entries.value = data.entries ?? [];
     stats.value = data.stats ?? {};
   } catch (e) {
+    if (seq !== loadSeq) return;
     banner.value = { kind: 'err', text: e instanceof Error ? e.message : String(e) };
   } finally {
-    loading.value = false;
+    if (seq === loadSeq) loading.value = false;
   }
 }
 
@@ -76,18 +99,24 @@ async function loadShots() {
 }
 
 async function loadPublishSources(kindOverride?: string) {
+  const seq = ++pubSeq;
   const k = kindOverride ?? pubKind.value;
   pubKind.value = k as any;
   pubSourceId.value = ''; pubPrompts.value = []; pubShotId.value = '';
   try {
     if (k === 'plan') { pubSources.value = []; pubSourceId.value = 'latest'; return; }
     if (k === 'prompt') { pubSources.value = []; await loadShots(); return; }
-    if (k === 'media') pubSources.value = await get<Entry[]>('/api/assets/media');
-    else if (k === 'costume') pubSources.value = await get<Entry[]>('/api/assets/character-states');
-    else pubSources.value = await get<Entry[]>(`/api/assets/entities?kind=${encodeURIComponent(k)}`);
+    let list: Entry[] = [];
+    if (k === 'media') list = await get<Entry[]>('/api/assets/media');
+    else if (k === 'costume') list = await get<Entry[]>('/api/assets/character-states');
+    else list = await get<Entry[]>(`/api/assets/entities?kind=${encodeURIComponent(k)}`);
+    if (seq !== pubSeq) return;
+    pubSources.value = list;
     if (pubSources.value.length) pubSourceId.value = pubSources.value[0]?.id ?? '';
-  } catch {
+  } catch (e) {
+    if (seq !== pubSeq) return;
     pubSources.value = [];
+    banner.value = { kind: 'err', text: e instanceof Error ? e.message : String(e) };
   }
 }
 
@@ -99,10 +128,14 @@ async function onPubShotChange() {
   pubPrompts.value = [];
   pubSourceId.value = '';
   if (!pubShotId.value) return;
-  const detailShot = await get<any>(`/api/shots/${pubShotId.value}`);
-  pubPrompts.value = detailShot.prompts ?? [];
-  const latest = pubPrompts.value.filter((p: Entry) => p.stage === 'final').at(-1) ?? pubPrompts.value.at(-1);
-  if (latest) pubSourceId.value = latest.id;
+  try {
+    const detailShot = await get<any>(`/api/shots/${encodeURIComponent(pubShotId.value)}`);
+    pubPrompts.value = detailShot.prompts ?? [];
+    const latest = pubPrompts.value.filter((p: Entry) => p.stage === 'final').at(-1) ?? pubPrompts.value.at(-1);
+    if (latest) pubSourceId.value = latest.id;
+  } catch (e) {
+    banner.value = { kind: 'err', text: e instanceof Error ? e.message : String(e) };
+  }
 }
 
 function sourceLabel(s: Entry): string {
@@ -137,45 +170,81 @@ async function publish() {
 }
 
 async function openDetail(id: string) {
-  detail.value = await get<Entry>(`/api/library/${id}`);
-  editTags.value = (detail.value.tags ?? []).join(', ');
-  editName.value = detail.value.name;
-  targetShotId.value = ''; bindRole.value = '';
+  drawerBanner.value = null;
+  try {
+    detail.value = await get<Entry>(`/api/library/${encodeURIComponent(id)}`);
+    editTags.value = (detail.value.tags ?? []).join(', ');
+    editName.value = detail.value.name;
+    targetShotId.value = ''; bindRole.value = '';
+  } catch (e) {
+    banner.value = { kind: 'err', text: e instanceof Error ? e.message : String(e) };
+  }
 }
-function closeDetail() { detail.value = null; }
+function closeDetail() {
+  detail.value = null;
+  drawerBanner.value = null;
+}
 
 async function saveDetail() {
-  if (!detail.value) return;
-  const tags = editTags.value.split(/[,，]/).map((t) => t.trim()).filter(Boolean);
-  detail.value = await patch<Entry>(`/api/library/${detail.value.id}`, { name: editName.value, tags, favorite: detail.value.favorite });
-  await load();
-  banner.value = { kind: 'ok', text: '库条目已更新' };
+  if (!detail.value || actionBusy.value) return;
+  actionBusy.value = true;
+  drawerBanner.value = null;
+  try {
+    const tags = editTags.value.split(/[,，]/).map((t) => t.trim()).filter(Boolean);
+    detail.value = await patch<Entry>(`/api/library/${encodeURIComponent(detail.value.id)}`, { name: editName.value, tags, favorite: detail.value.favorite });
+    await load();
+    const msg = { kind: 'ok' as const, text: '库条目已更新' };
+    banner.value = msg;
+    drawerBanner.value = msg;
+  } catch (e) {
+    const msg = { kind: 'err' as const, text: e instanceof Error ? e.message : String(e) };
+    drawerBanner.value = msg;
+  } finally {
+    actionBusy.value = false;
+  }
 }
 
 async function toggleFavorite() {
-  if (!detail.value) return;
-  detail.value = await patch<Entry>(`/api/library/${detail.value.id}`, { favorite: !detail.value.favorite });
-  await load();
+  if (!detail.value || actionBusy.value) return;
+  actionBusy.value = true;
+  drawerBanner.value = null;
+  try {
+    detail.value = await patch<Entry>(`/api/library/${encodeURIComponent(detail.value.id)}`, { favorite: !detail.value.favorite });
+    await load();
+  } catch (e) {
+    drawerBanner.value = { kind: 'err', text: e instanceof Error ? e.message : String(e) };
+  } finally {
+    actionBusy.value = false;
+  }
 }
 
 async function removeEntry() {
-  if (!detail.value) return;
+  if (!detail.value || actionBusy.value) return;
   if (!window.confirm(`删除库条目「${detail.value.name}」？已导入到各项目的副本不受影响。`)) return;
-  await del(`/api/library/${detail.value.id}`);
-  closeDetail();
-  banner.value = { kind: 'ok', text: '库条目已删除（项目内副本保留）' };
-  await load();
+  actionBusy.value = true;
+  drawerBanner.value = null;
+  try {
+    await del(`/api/library/${encodeURIComponent(detail.value.id)}`);
+    closeDetail();
+    banner.value = { kind: 'ok', text: '库条目已删除（项目内副本保留）' };
+    await load();
+  } catch (e) {
+    drawerBanner.value = { kind: 'err', text: e instanceof Error ? e.message : String(e) };
+  } finally {
+    actionBusy.value = false;
+  }
 }
 
 async function importEntry() {
-  if (!detail.value) return;
+  if (!detail.value || importBusy.value) return;
   importBusy.value = true;
   banner.value = null;
+  drawerBanner.value = null;
   try {
     const body: Record<string, unknown> = {};
     if (targetShotId.value) body.shotId = targetShotId.value;
     if (bindRole.value && targetShotId.value) { body.bindShotId = targetShotId.value; body.roles = [bindRole.value]; }
-    const res = await post<any>(`/api/library/${detail.value.id}/import`, body);
+    const res = await post<any>(`/api/library/${encodeURIComponent(detail.value.id)}/import`, body);
     const bits: string[] = [];
     if (res.entityIds?.length) bits.push(`${res.entityIds.length} 个实体`);
     if (res.mediaIds?.length) bits.push(`${res.mediaIds.length} 个媒体`);
@@ -190,7 +259,9 @@ async function importEntry() {
     closeDetail();
     window.scrollTo({ top: 0 });
   } catch (e) {
-    banner.value = { kind: 'err', text: e instanceof Error ? e.message : String(e) };
+    const msg = { kind: 'err' as const, text: e instanceof Error ? e.message : String(e) };
+    banner.value = msg;
+    drawerBanner.value = msg;
   } finally { importBusy.value = false; }
 }
 
@@ -233,6 +304,8 @@ onMounted(async () => {
               <option value="scene">场景实体</option>
               <option value="costume">服装/造型状态</option>
               <option value="prop">道具实体</option>
+              <option value="vehicle">载具实体</option>
+              <option value="creature">生物实体</option>
               <option value="prompt">Prompt 版本</option>
               <option value="plan">制作方案模板</option>
             </select>
@@ -280,7 +353,9 @@ onMounted(async () => {
         <div class="grid">
           <article v-for="e in filtered" :key="e.id" class="entry card" data-testid="entry-card" :data-id="e.id" :data-kind="e.kind" @click="openDetail(e.id)">
             <div class="thumb">
-              <img v-if="fileUrl(e) && !brokenImages.has(e.id)" :src="fileUrl(e)!" :alt="e.name" @error="markBroken(e.id)" />
+              <img v-if="mediaType(e) === 'image' && fileUrl(e) && !brokenImages.has(e.id)" :src="fileUrl(e)!" :alt="e.name" loading="lazy" @error="markBroken(e.id)" />
+              <span v-else-if="mediaType(e) === 'video'" class="thumb-badge">▶ 视频</span>
+              <span v-else-if="mediaType(e) === 'audio'" class="thumb-badge">♪ 音频</span>
               <span v-else class="thumb-badge">{{ KIND_BADGE[e.kind] || e.kind }}</span>
             </div>
             <div class="entry-body">
@@ -302,17 +377,20 @@ onMounted(async () => {
           <span class="badge big">{{ KIND_BADGE[detail.kind] || detail.kind }}</span>
           <button class="icon-btn" data-testid="detail-close" @click="closeDetail">×</button>
         </header>
+        <div v-if="drawerBanner" class="lib-banner drawer-banner" :class="drawerBanner.kind" role="status" aria-live="polite" data-testid="drawer-banner">{{ drawerBanner.text }}</div>
         <div class="drawer-preview">
-          <img v-if="fileUrl(detail) && !brokenImages.has(detail.id)" :src="fileUrl(detail)!" :alt="detail.name" @error="markBroken(detail.id)" />
+          <img v-if="mediaType(detail) === 'image' && fileUrl(detail) && !brokenImages.has(detail.id)" :src="fileUrl(detail)!" :alt="detail.name" @error="markBroken(detail.id)" />
+          <video v-else-if="mediaType(detail) === 'video' && fileUrl(detail)" :src="fileUrl(detail)!" controls muted preload="metadata" />
+          <audio v-else-if="mediaType(detail) === 'audio' && fileUrl(detail)" :src="fileUrl(detail)!" controls preload="metadata" />
           <div v-else class="preview-fallback">{{ KIND_BADGE[detail.kind] || detail.kind }}</div>
         </div>
 
         <label class="field"><span>名称</span><input v-model="editName" data-testid="detail-name" /></label>
         <label class="field"><span>标签（逗号分隔）</span><input v-model="editTags" data-testid="detail-tags" /></label>
         <div class="drawer-actions">
-          <button class="btn" data-testid="detail-save" @click="saveDetail">保存信息</button>
-          <button class="btn" :class="{ favon: detail.favorite }" @click="toggleFavorite">{{ detail.favorite ? '★ 已收藏' : '☆ 收藏' }}</button>
-          <button class="btn danger" data-testid="delete-button" @click="removeEntry">删除</button>
+          <button class="btn" data-testid="detail-save" :disabled="actionBusy" @click="saveDetail">保存信息</button>
+          <button class="btn" :class="{ favon: detail.favorite }" :disabled="actionBusy" @click="toggleFavorite">{{ detail.favorite ? '★ 已收藏' : '☆ 收藏' }}</button>
+          <button class="btn danger" data-testid="delete-button" :disabled="actionBusy" @click="removeEntry">删除</button>
         </div>
 
         <section class="import-box" data-testid="import-panel">
@@ -404,8 +482,10 @@ h1 { font-size: 28px; margin: 2px 0 6px; letter-spacing: -0.02em; }
 @keyframes slide { from { transform: translateX(24px); opacity: .6; } to { transform: none; opacity: 1; } }
 .drawer-head { display: flex; justify-content: space-between; align-items: center; }
 .icon-btn { border: 0; background: var(--bg-subtle); width: 32px; height: 32px; border-radius: 9px; font-size: 20px; cursor: pointer; color: var(--text-2); }
+.drawer-banner { position: static; margin: 0; }
 .drawer-preview { height: 200px; border-radius: 12px; overflow: hidden; background: var(--bg-subtle); display: grid; place-items: center; }
-.drawer-preview img { width: 100%; height: 100%; object-fit: contain; }
+.drawer-preview img, .drawer-preview video { width: 100%; height: 100%; object-fit: contain; }
+.drawer-preview audio { width: 92%; }
 .preview-fallback { font-size: 30px; font-weight: 800; color: var(--accent-text); opacity: .5; }
 .drawer-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .favon { color: #b98213; border-color: #e0a526 !important; }

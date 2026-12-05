@@ -2,7 +2,7 @@
 
 [English](agent-mcp.md) · [中文](agent-mcp.zh.md)
 
-H3Mise は追加依存のないローカル MCP stdio ブリッジを提供します。Codex などの MCP Agent が、プロジェクト読み取り、DirectorPlan、Prompt コンパイル、Preflight、レンダリング管理を行えます。有料レンダーにはユーザーの明示的な承認と、その呼び出しでの `confirmPaid: true` が必要です。Mock には確認不要で利用できます。API Key の受け渡し、Take 選択、プロジェクト削除は開放されていません。
+H3Mise は追加依存のないローカル MCP stdio ブリッジを提供します。Codex などの MCP Agent が、プロジェクト読み取り、一括同期（`sync_project_spec`）、DirectorPlan、Prompt コンパイル、Preflight、バッチレンダリング、可逆な Take 選択・タイムライン書き出しを行えます。有料レンダーにはユーザーの明示的な承認と、その呼び出しでの `confirmPaid: true`（およびバッチでは `expectedJobs`）が必要です。Mock には確認不要で利用できます。API Key の受け渡し、Take 削除、プロジェクト削除は開放されていません。`H3MISE_MCP_PROFILE=compact` を設定すると、主要 10 ツールと `h3mise_call` のみの省トークン構成になります。
 
 ## 起動と接続
 
@@ -35,7 +35,7 @@ node tools/h3mise-mcp.mjs
 最新の run、`terminal`、`timedOut`、`reconnects` が返ります。`timedOut: true` は失敗ではなく非終了なので、同じ ID で待機を続けます。失敗した run には実際の `currentStep/error`、成功した run には `exportRelPath` が含まれます。待機は既定 25 秒、最大 30 秒です。
 
 - Mock 以外の start には、その都度 `confirmRealProvider: true` が必要で、自動再試行はされません。読み取り専用の wait だけが有界バックオフで再接続します。
-- 固定した PromptVersion や明示的な Take 選択が必要な場合は、`import_prompt → run_preflight → submit_render → wait_render_job` の専門フローを使い、その後の Take 選択・タイムライン・書き出しを正式 REST で行います。
+- 固定した PromptVersion や明示的な Take 選択が必要な場合は、`import_prompt → run_preflight → submit_render → wait_render_job` の専門フローを使い、その後 `list_review_queue` / `select_takes` / `quick_build_timeline` / `run_film_check` / `export_timeline`（または `run_agent_pipeline`）で選択・タイムライン組立・ローカル書き出しを行います。
 - 参照画像は Shot ごとに設定します。アスペクト比が異なる場合は、派生したクロップ/拡張素材、または `framePolicy: "reference_only"` を明示してください。暗黙のクロップは行われません。手動 Prompt でアップロード画像を使う場合は、正確な `<Picture 1>`、`<Picture 2>` などのタグが必要です。
 - Film Check 失敗時に強制書き出しをせず、返された問題を修正してください。
 

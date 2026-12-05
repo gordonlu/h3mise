@@ -13,6 +13,7 @@ import { productionOverview } from '../src/modules/production.js';
 import { buildRoutes, type AppServices } from '../src/http/routes.js';
 import { EventBus } from '../src/events.js';
 import { RenderQueue } from '../src/modules/render.js';
+import { AutoProduceService } from '../src/modules/auto-produce.js';
 
 const roots: string[] = [];
 after(() => roots.forEach((root) => cleanupTempRoot(root)));
@@ -227,6 +228,26 @@ test('re-verifying an already-verified workflow preserves verified when mapping 
     const unchanged = await registry.verifyWorkflow('main');
     assert.equal(unchanged.verification?.status, 'verified', 'identical node mapping preserves verified status');
 
+    // Changing fieldData options on an existing mapped node must demote verified -> nodes_detected.
+    nextNodes = mappedNodes().map((entry) => entry.nodeId === '250'
+      ? { ...entry, fieldData: '{"enum":["strict_v2"]}' }
+      : entry);
+    const changedMeta = await registry.verifyWorkflow('main');
+    assert.equal(changedMeta.verification?.status, 'nodes_detected', 'changed node fieldData demotes to nodes_detected');
+
+    // Re-confirm verified with custom providerParamBindings, then drop that custom node -> must demote.
+    const withParamNodes = [...mappedNodes(), node('999', 'seed', '随机种子', 'INT')];
+    const prof = registry.getProfile()!;
+    const mainWf = prof.apps.find((a) => a.id === 'main')!;
+    mainWf.nodes = withParamNodes;
+    mainWf.providerParamBindings = { seed: { nodeId: '999', fieldName: 'seed' } };
+    mainWf.verification = { status: 'verified', checkedAt: '2026-01-01', note: 'verified' };
+    registry.saveProfile({ ...prof, apps: prof.apps });
+    registry.confirmSubmission('main-app', 't2va', 'main');
+    nextNodes = mappedNodes(); // node 999 disappeared
+    const missingCustom = await registry.verifyWorkflow('main');
+    assert.equal(missingCustom.verification?.status, 'nodes_detected', 'missing providerParamBindings node demotes to nodes_detected');
+
     nextNodes = [...mappedNodes(), node('233', 'image', '参考图3')];
     const changed = await registry.verifyWorkflow('main');
     assert.equal(changed.verification?.status, 'nodes_detected', 'changed node mapping demotes to nodes_detected');
@@ -365,4 +386,78 @@ test('POST /api/projects and GET /api/current-project share unified id + meta + 
   assert.equal(current.id, created.id);
   assert.equal(current.meta.id, created.id);
   assert.equal(current.config.title, '海底合租屋');
+});
+
+test('workflowId is preserved by AutoProduceService and ProviderRegistry submission/evidence helpers', async () => {
+  const { root, store } = await makeStore('workflow-autoproduce-registry');
+  roots.push(root);
+  const project = await makeProject(store, 'Dual Workflow Auto');
+  const altNodes = [
+    node('501', 'prompt', 'Prompt'),
+    node('502', 'image', '参考图1'),
+  ];
+  const profile = mainProfile();
+  // Register two distinct workflows sharing an appId AND one distinct-appId workflow.
+  profile.apps.push(
+    {
+      id: 'wf-shared-alt',
+      name: '共享App另一映射',
+      appId: 'main-app',
+      inputs: mapDiscoveredNodes(altNodes),
+      nodes: altNodes,
+      capabilities: { supportedModes: ['t2va', 'ref2va'], maxImageRefs: 1, maxVideoRefs: 0, maxAudioRefs: 0, maxTotalRefs: 1 },
+      verification: { status: 'nodes_detected', checkedAt: '2026-01-01', note: 'detected' },
+    },
+    {
+      id: 'wf-pinned',
+      name: '专用工作流',
+      appId: 'pinned-app-999',
+      inputs: mapDiscoveredNodes(altNodes),
+      nodes: altNodes,
+      capabilities: { supportedModes: ['t2va', 'ref2va'], maxImageRefs: 1, maxVideoRefs: 0, maxAudioRefs: 0, maxTotalRefs: 1 },
+      verification: { status: 'verified', checkedAt: '2026-01-02', note: 'verified pinned' },
+    },
+  );
+  const registry = registryWithProfile(store, profile);
+
+  // 1) getForSubmission, confirmSubmission, and confirmSuccessfulRender target workflowId even when appId collides.
+  const subProvider = registry.getForSubmission('runninghub', 't2va', 'main-app', 'wf-shared-alt') as RunningHubAiAppProvider;
+  const preview = subProvider.previewNodeInfoList({
+    mode: 't2va', prompt: 'test prompt', durationSeconds: 5, aspectRatio: '16:9', references: [], providerParams: {},
+  });
+  assert.ok(preview.some((n) => n.nodeId === '501'), 'getForSubmission uses wf-shared-alt node mapping instead of main');
+
+  registry.confirmSubmission('main-app', 't2va', 'wf-shared-alt');
+  assert.equal(registry.getProfile()?.apps.find((a) => a.id === 'wf-shared-alt')?.verification?.status, 'verified');
+
+  registry.confirmSuccessfulRender({
+    provider: 'runninghub', workflowId: 'wf-shared-alt', aiAppId: 'main-app', mode: 't2va',
+    promptVersionId: 'p1', durationSeconds: 5, aspectRatio: '16:9', megapixels: 0.6, references: [], providerParams: {},
+  });
+  assert.equal(registry.getProfile()?.apps.find((a) => a.id === 'wf-shared-alt')?.capabilities?.testedCombinations?.length, 1);
+  assert.equal(registry.getProfile()?.apps.find((a) => a.id === 'main')?.capabilities?.testedCombinations?.length ?? 0, 0);
+
+  // 2) AutoProduceService.submitShot propagates shot.workflowId into queue request snapshot.
+  createShot(project, { title: 'Pinned Auto Shot', durationSeconds: 5, h3Mode: 't2va', workflowId: 'wf-pinned' });
+  const captured: Array<{ request?: { workflowId?: string; aiAppId?: string } }> = [];
+  const fakeQueue = {
+    backgroundContext: async () => project,
+    submitDetached: async (input: { request?: { workflowId?: string; aiAppId?: string } }) => {
+      captured.push(input);
+      return { id: 'job-auto-pinned', status: 'LOCAL_QUEUED' };
+    },
+    cancel: async () => undefined,
+  } as unknown as RenderQueue;
+  const auto = new AutoProduceService(() => store, registry, fakeQueue, new Ffmpeg(), new EventBus());
+  const run = auto.start(project, {
+    providerId: 'runninghub', aspectRatio: '16:9', megapixels: 0.6, skipCompleted: true, confirmRealProvider: true,
+  });
+  const deadline = Date.now() + 3_000;
+  while (captured.length === 0 && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  await auto.cancel(project.meta.id, run.id);
+  assert.equal(captured.length, 1);
+  assert.equal(captured[0]?.request?.workflowId, 'wf-pinned');
+  assert.equal(captured[0]?.request?.aiAppId, 'pinned-app-999');
 });

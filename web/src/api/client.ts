@@ -104,6 +104,10 @@ export function mediaUrl(id: string): string {
   return scopedMediaUrl(`/api/media/${id}`);
 }
 
+export function mediaThumbUrl(id: string, width = 320): string {
+  return scopedMediaUrl(`/api/media/${id}/thumb?w=${width}`);
+}
+
 export function takeVideoUrl(takeId: string): string {
   return scopedMediaUrl(`/api/takes/${takeId}/video`);
 }
@@ -111,6 +115,11 @@ export function takeVideoUrl(takeId: string): string {
 /** Serve a project-relative file path (poster, frame, export) via the file API. */
 export function fileUrl(relPath: string): string {
   return scopedMediaUrl(`/api/file/${encodeURIComponent(relPath)}`);
+}
+
+/** Serve a cached downscaled JPEG thumbnail for a project-relative image/video. */
+export function fileThumbUrl(relPath: string, width = 320): string {
+  return scopedMediaUrl(`/api/file-thumb/${encodeURIComponent(relPath)}?w=${width}`);
 }
 
 /** Subscribe to server events over SSE with auto-reconnect. */

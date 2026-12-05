@@ -108,7 +108,8 @@ export function listLibraryEntries(store: ProjectStore, filter: ListFilter = {})
   const where: string[] = [];
   const params: unknown[] = [];
   if (filter.kind) { where.push('kind = ?'); params.push(filter.kind); }
-  if (filter.favorite) { where.push('favorite = 1'); }
+  if (filter.favorite === true) { where.push('favorite = 1'); }
+  else if (filter.favorite === false) { where.push('favorite = 0'); }
   const sql = `SELECT * FROM library_entries ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY favorite DESC, updated_at DESC, id DESC`;
   let entries = store.registry.all<LibraryRow>(sql, params).map(fromRow);
   const q = filter.q?.trim().toLowerCase();
@@ -123,7 +124,8 @@ export function listLibraryEntries(store: ProjectStore, filter: ListFilter = {})
     });
   }
   if (filter.tag) entries = entries.filter((entry) => entry.tags.includes(filter.tag!));
-  const limit = Math.min(500, Math.max(1, filter.limit ?? 200));
+  const rawLimit = Number(filter.limit);
+  const limit = Number.isFinite(rawLimit) ? Math.min(500, Math.max(1, Math.trunc(rawLimit))) : 200;
   return entries.slice(0, limit);
 }
 
@@ -152,20 +154,6 @@ export interface PublishInput {
   /** Plan version when publishing a specific production plan. */
   planVersion?: number;
   allowDuplicate?: boolean;
-}
-
-async function copySourceFile(store: ProjectStore, sourceAbs: string, libId: string): Promise<string | null> {
-  try {
-    await stat(sourceAbs);
-  } catch {
-    return null;
-  }
-  await mkdir(filesDir(store), { recursive: true });
-  const safe = basename(sourceAbs).replace(/[^\w.\-]+/g, '_');
-  const relPosix = ['files', `${libId}-${safe}`].join('/');
-  const targetAbs = resolveLibraryFile(store, relPosix);
-  await cp(sourceAbs, targetAbs);
-  return relPosix;
 }
 
 function fingerprint(kind: string, projectId: string, sourceRef: string, stamp: string): string {
@@ -216,12 +204,27 @@ export async function publishFromProject(
   const stamp = new Date().toISOString();
   const fp = fingerprint(input.kind, p.meta.id, sourceRef, stamp);
 
+  const insertWithCleanup = async (
+    libId: string,
+    fileRel: string | null,
+    entryInput: Parameters<typeof insertEntry>[1] & Record<string, unknown>,
+  ): Promise<LibraryEntry> => {
+    try {
+      return insertEntryWithId(store, libId, entryInput);
+    } catch (error) {
+      if (fileRel) {
+        await rm(resolveLibraryFile(store, fileRel), { force: true }).catch(() => undefined);
+      }
+      throw error;
+    }
+  };
+
   if (input.kind === 'media') {
     const media = assetsMod.getMedia(p, input.sourceId);
     const sourceAbs = p.resolveProjectPath(media.fileName);
     const libId = nextId(store.registry, 'lib');
     const fileRel = await copySourceFileWithId(store, sourceAbs, libId);
-    const entry = insertEntryWithId(store, libId, {
+    const entry = await insertWithCleanup(libId, fileRel, {
       kind: 'media', name: input.name?.trim() || media.label || media.fileName, description: input.description, tags: input.tags,
       payload: { mediaId: media.id, fileName: media.fileName, mimeType: media.mimeType, mediaKind: media.kind, label: media.label, width: media.width, height: media.height, durationSeconds: media.durationSeconds },
       fileRelPath: fileRel, mediaKind: media.kind, source: p, sourceRef, fingerprint: fp,
@@ -243,7 +246,7 @@ export async function publishFromProject(
         heldItems: s.heldItems, extra: s.extra, imageAssetId: s.imageAssetId,
       }))
       : [];
-    const entry = insertEntryWithId(store, libId, {
+    const entry = await insertWithCleanup(libId, fileRel, {
       kind: input.kind as LibraryKind, name: input.name?.trim() || entity.name, description: input.description ?? entity.description, tags: input.tags,
       payload: { entityId: entity.id, entity: { kind: entity.kind, name: entity.name, description: entity.description, notes: entity.notes ?? '', traits: entity.traits }, states },
       fileRelPath: fileRel, mediaKind: fileRel ? 'image' : null, source: p, sourceRef, fingerprint: fp,
@@ -255,15 +258,14 @@ export async function publishFromProject(
     const state = p.db.get<Record<string, unknown>>('SELECT * FROM character_states WHERE id = ?', [input.sourceId]);
     if (!state) throw new Error(`character state not found: ${input.sourceId}`);
     const character = assetsMod.getEntity(p, String(state.character_id));
+    const libId = nextId(store.registry, 'lib');
     let fileRel: string | null = null;
     const imageAssetId = state.image_asset_id ? String(state.image_asset_id) : null;
     if (imageAssetId) {
       const image = assetsMod.getMedia(p, imageAssetId);
-      const libId = nextId(store.registry, 'lib');
       fileRel = await copySourceFileWithId(store, p.resolveProjectPath(image.fileName), libId);
     }
-    const libId = nextId(store.registry, 'lib');
-    const entry = insertEntryWithId(store, libId, {
+    const entry = await insertWithCleanup(libId, fileRel, {
       kind: 'costume',
       name: input.name?.trim() || `${character.name} · ${String(state.name)}`,
       description: input.description ?? `角色 ${character.name} 的造型/服装状态`,
@@ -401,148 +403,173 @@ export async function importFromLibrary(
 ): Promise<ImportResult> {
   const entry = getLibraryEntry(store, entryId);
   if (!entry) throw new Error(`library entry not found: ${entryId}`);
-  store.registry.run('UPDATE library_entries SET use_count = use_count + 1, updated_at = ? WHERE id = ?', [new Date().toISOString(), entryId]);
 
   const result: ImportResult = {
     entryId, kind: entry.kind, mediaIds: [], entityIds: [], promptIds: [], shotIds: [], beatIds: [], bindingIds: [], characterStateIds: [],
   };
   const payload = entry.payload;
+  const importedMediaFiles: Array<{ id: string; absPath: string }> = [];
 
   const importBinary = async (): Promise<string | null> => {
     if (!entry.fileRelPath) return null;
     const abs = resolveLibraryFile(store, entry.fileRelPath);
     const media = await mediaMod.importPath(target, ffmpeg, { path: abs, label: entry.name });
     result.mediaIds.push(media.id);
+    importedMediaFiles.push({ id: media.id, absPath: target.resolveProjectPath(media.fileName) });
     return media.id;
   };
 
-  if (entry.kind === 'media') {
-    const mediaId = await importBinary();
-    const bindShot = options.bindShotId ?? options.shotId;
-    if (mediaId && bindShot && options.roles?.length) {
-      const binding = assetsMod.createBinding(target, { assetId: mediaId, shotId: bindShot, roles: options.roles as never, label: entry.name });
-      result.bindingIds.push(binding.id);
+  const rollbackImportedMedia = async () => {
+    for (const item of importedMediaFiles) {
+      try { target.db.run('DELETE FROM media_assets WHERE id = ?', [item.id]); } catch { /* noop */ }
+      await rm(item.absPath, { force: true }).catch(() => undefined);
     }
-    return result;
-  }
+  };
 
-  if (['character', 'scene', 'prop', 'vehicle', 'creature'].includes(entry.kind)) {
-    const imageId = await importBinary();
-    const entityPayload = (payload.entity ?? {}) as Record<string, unknown>;
-    const entity = assetsMod.createEntity(target, {
-      kind: (entityPayload.kind as never) ?? (entry.kind as never),
-      name: String(entityPayload.name ?? entry.name),
-      description: String(entityPayload.description ?? entry.description ?? ''),
-      notes: String(entityPayload.notes ?? ''),
-      traits: (entityPayload.traits as Record<string, string>) ?? {},
-      imageAssetId: imageId,
-    });
-    result.entityIds.push(entity.id);
-    for (const state of ((payload.states as Array<Record<string, unknown>>) ?? [])) {
-      const created = assetsMod.createCharacterState(target, {
-        characterId: entity.id,
-        name: String(state.name ?? 'look'),
-        costume: String(state.costume ?? ''),
-        hair: String(state.hair ?? ''),
-        injury: String(state.injury ?? ''),
-        heldItems: (state.heldItems as string[]) ?? [],
-        extra: (state.extra as Record<string, string>) ?? {},
+  const finish = (): ImportResult => {
+    store.registry.run('UPDATE library_entries SET use_count = use_count + 1, updated_at = ? WHERE id = ?', [new Date().toISOString(), entryId]);
+    return result;
+  };
+
+  try {
+    if (entry.kind === 'media') {
+      const mediaId = await importBinary();
+      const bindShot = options.bindShotId ?? options.shotId;
+      if (mediaId && bindShot && options.roles?.length) {
+        const binding = assetsMod.createBinding(target, { assetId: mediaId, shotId: bindShot, roles: options.roles as never, label: entry.name });
+        result.bindingIds.push(binding.id);
+      }
+      return finish();
+    }
+
+    if (['character', 'scene', 'prop', 'vehicle', 'creature'].includes(entry.kind)) {
+      const imageId = await importBinary();
+      const entityPayload = (payload.entity ?? {}) as Record<string, unknown>;
+      const entity = assetsMod.createEntity(target, {
+        kind: (entityPayload.kind as never) ?? (entry.kind as never),
+        name: String(entityPayload.name ?? entry.name),
+        description: String(entityPayload.description ?? entry.description ?? ''),
+        notes: String(entityPayload.notes ?? ''),
+        traits: (entityPayload.traits as Record<string, string>) ?? {},
+        imageAssetId: imageId,
       });
-      result.characterStateIds.push(created.id);
+      result.entityIds.push(entity.id);
+      for (const state of ((payload.states as Array<Record<string, unknown>>) ?? [])) {
+        const created = assetsMod.createCharacterState(target, {
+          characterId: entity.id,
+          name: String(state.name ?? 'look'),
+          costume: String(state.costume ?? ''),
+          hair: String(state.hair ?? ''),
+          injury: String(state.injury ?? ''),
+          heldItems: (state.heldItems as string[]) ?? [],
+          extra: (state.extra as Record<string, string>) ?? {},
+        });
+        result.characterStateIds.push(created.id);
+      }
+      return finish();
     }
-    return result;
-  }
 
-  if (entry.kind === 'costume') {
-    const imageId = await importBinary();
-    const statePayload = (payload.state ?? {}) as Record<string, unknown>;
-    const characterName = String(payload.characterName ?? entry.name);
-    let character = assetsMod.listEntities(target, 'character').find((candidate) => candidate.name === characterName) ?? null;
-    if (!character) {
-      character = assetsMod.createEntity(target, { kind: 'character', name: characterName, imageAssetId: imageId });
-      result.entityIds.push(character.id);
+    if (entry.kind === 'costume') {
+      const imageId = await importBinary();
+      const statePayload = (payload.state ?? {}) as Record<string, unknown>;
+      const characterName = String(payload.characterName ?? entry.name);
+      let character = assetsMod.listEntities(target, 'character').find((candidate) => candidate.name === characterName) ?? null;
+      if (!character) {
+        character = assetsMod.createEntity(target, { kind: 'character', name: characterName, imageAssetId: imageId });
+        result.entityIds.push(character.id);
+      }
+      const state = assetsMod.createCharacterState(target, {
+        characterId: character.id,
+        name: String(statePayload.name ?? entry.name),
+        costume: String(statePayload.costume ?? ''),
+        hair: String(statePayload.hair ?? ''),
+        injury: String(statePayload.injury ?? ''),
+        heldItems: (statePayload.heldItems as string[]) ?? [],
+        extra: (statePayload.extra as Record<string, string>) ?? {},
+        ...(imageId ? { imageAssetId: imageId } : {}),
+      });
+      result.characterStateIds.push(state.id);
+      return finish();
     }
-    const state = assetsMod.createCharacterState(target, {
-      characterId: character.id,
-      name: String(statePayload.name ?? entry.name),
-      costume: String(statePayload.costume ?? ''),
-      hair: String(statePayload.hair ?? ''),
-      injury: String(statePayload.injury ?? ''),
-      heldItems: (statePayload.heldItems as string[]) ?? [],
-      extra: (statePayload.extra as Record<string, string>) ?? {},
-      ...(imageId ? { imageAssetId: imageId } : {}),
-    });
-    result.characterStateIds.push(state.id);
-    return result;
-  }
 
-  if (entry.kind === 'prompt') {
-    const shotId = options.shotId;
-    if (!shotId) throw new Error('prompt import requires a target shotId');
-    const prompt = promptMod.importRawPrompt(
-      target, shotId, String(payload.text ?? ''), (payload.mode as never) ?? 't2va', 'ai_compiler',
-    );
-    result.promptIds.push(prompt.id);
-    return result;
-  }
-
-  if (entry.kind === 'plan') {
-    const beats = (payload.beats as Array<Record<string, unknown>>) ?? [];
-    if (!beats.length) throw new Error('plan template has no beats');
-    const beforeBeatIds = new Set(storyMod.listBeats(target).map((beat) => beat.id));
-    applyBeatProposal(target, beats.map((beat, index) => ({
-      title: String(beat.title ?? `Beat ${index + 1}`),
-      category: (beat.category as never) ?? 'rising_action',
-      summary: String(beat.summary ?? ''),
-      durationSeconds: Number(beat.durationSeconds ?? 3),
-      ...(beat.location ? { location: String(beat.location) } : {}),
-      ...(beat.timeOfDay ? { timeOfDay: String(beat.timeOfDay) } : {}),
-      ...(beat.weather ? { weather: String(beat.weather) } : {}),
-    })), { mode: options.mode === 'replace' ? 'replace' : 'append', createMissingShots: true });
-    const createdBeats = storyMod.listBeats(target).filter((beat) => !beforeBeatIds.has(beat.id));
-    result.beatIds = createdBeats.map((beat) => beat.id);
-    const allShots = shotsMod.listShots(target);
-    const shotsByBeat = new Map<string, string>();
-    for (const shot of allShots) if (shot.storyBeatId) shotsByBeat.set(shot.storyBeatId, shot.id);
-
-    const templates = (payload.shots as Array<Record<string, unknown>>) ?? [];
-    const beatIndexToShot = new Map<number, string>();
-    createdBeats.forEach((beat, index) => {
-      const shotId = shotsByBeat.get(beat.id);
-      if (shotId) { beatIndexToShot.set(index, shotId); result.shotIds.push(shotId); }
-    });
-    for (const tpl of templates) {
-      const beatIndex = tpl.beatIndex === null || tpl.beatIndex === undefined ? null : Number(tpl.beatIndex);
-      const shotId = beatIndex !== null ? beatIndexToShot.get(beatIndex) : undefined;
-      if (!shotId) continue;
-      const patch: Record<string, unknown> = {};
-      if (tpl.durationSeconds !== undefined) patch.durationSeconds = Number(tpl.durationSeconds);
-      if (tpl.h3Mode) patch.h3Mode = tpl.h3Mode;
-      if (tpl.aspectRatio) patch.aspectRatio = tpl.aspectRatio;
-      if (tpl.purpose !== undefined) patch.purpose = String(tpl.purpose);
-      if (tpl.shotFunction) patch.shotFunction = tpl.shotFunction;
-      if (Object.keys(patch).length) shotsMod.updateShot(target, shotId, patch);
-    }
-    for (const draft of ((payload.prompts as Array<{ beatIndex: number | null; mode: string; text: string }>) ?? [])) {
-      const shotId = draft.beatIndex === null ? undefined : beatIndexToShot.get(draft.beatIndex);
-      if (!shotId || !draft.text) continue;
-      const prompt = promptMod.importRawPrompt(target, shotId, draft.text, (draft.mode as never) ?? 't2va', 'ai_compiler');
+    if (entry.kind === 'prompt') {
+      const shotId = options.shotId;
+      if (!shotId) throw new Error('prompt import requires a target shotId');
+      const prompt = promptMod.importRawPrompt(
+        target, shotId, String(payload.text ?? ''), (payload.mode as never) ?? 't2va', 'ai_compiler',
+      );
       result.promptIds.push(prompt.id);
+      return finish();
     }
-    // Persist an editable production plan for the imported template.
-    const orderedShots = result.shotIds.map((id) => shotsMod.getShot(target, id)).sort((a, b) => a.order - b.order);
-    const items = orderedShots.map((shot, index) => ({
-      shotId: shot.id, order: index + 1, title: shot.title,
-      plannedDurationSeconds: shot.durationSeconds, h3Mode: shot.h3Mode, planningStatus: 'planned' as const,
-    }));
-    const saved = productionPlanMod.savePlan(target, {
-      items, goal: (payload.goal as Record<string, unknown>) ?? {}, mode: 'replace', source: options.source ?? 'user',
-    });
-    result.planVersion = saved.plan.version;
-    return result;
-  }
 
-  throw new Error(`unsupported library entry kind: ${entry.kind}`);
+    if (entry.kind === 'plan') {
+      const beats = (payload.beats as Array<Record<string, unknown>>) ?? [];
+      if (!beats.length) throw new Error('plan template has no beats');
+      const isReplace = options.mode === 'replace';
+      const beforeBeatIds = new Set(storyMod.listBeats(target).map((beat) => beat.id));
+      applyBeatProposal(target, beats.map((beat, index) => ({
+        title: String(beat.title ?? `Beat ${index + 1}`),
+        category: (beat.category as never) ?? 'rising_action',
+        summary: String(beat.summary ?? ''),
+        durationSeconds: Number(beat.durationSeconds ?? 3),
+        ...(beat.location ? { location: String(beat.location) } : {}),
+        ...(beat.timeOfDay ? { timeOfDay: String(beat.timeOfDay) } : {}),
+        ...(beat.weather ? { weather: String(beat.weather) } : {}),
+      })), { mode: isReplace ? 'replace' : 'append', createMissingShots: true });
+      // In replace mode, applyBeatProposal updates existing beats in place
+      // (keeping their IDs) in order 1..N; in append mode, newly created beats
+      // are the ones absent from beforeBeatIds.
+      const orderedBeats = storyMod.listBeats(target).sort((a, b) => a.order - b.order);
+      const targetBeats = isReplace
+        ? orderedBeats.slice(0, beats.length)
+        : orderedBeats.filter((beat) => !beforeBeatIds.has(beat.id));
+      result.beatIds = targetBeats.map((beat) => beat.id);
+      const allShots = shotsMod.listShots(target);
+      const shotsByBeat = new Map<string, string>();
+      for (const shot of allShots) if (shot.storyBeatId) shotsByBeat.set(shot.storyBeatId, shot.id);
+
+      const templates = (payload.shots as Array<Record<string, unknown>>) ?? [];
+      const beatIndexToShot = new Map<number, string>();
+      targetBeats.forEach((beat, index) => {
+        const shotId = shotsByBeat.get(beat.id);
+        if (shotId) { beatIndexToShot.set(index, shotId); result.shotIds.push(shotId); }
+      });
+      for (const tpl of templates) {
+        const beatIndex = tpl.beatIndex === null || tpl.beatIndex === undefined ? null : Number(tpl.beatIndex);
+        const shotId = beatIndex !== null ? beatIndexToShot.get(beatIndex) : undefined;
+        if (!shotId) continue;
+        const patch: Record<string, unknown> = {};
+        if (tpl.durationSeconds !== undefined) patch.durationSeconds = Number(tpl.durationSeconds);
+        if (tpl.h3Mode) patch.h3Mode = tpl.h3Mode;
+        if (tpl.aspectRatio) patch.aspectRatio = tpl.aspectRatio;
+        if (tpl.purpose !== undefined) patch.purpose = String(tpl.purpose);
+        if (tpl.shotFunction) patch.shotFunction = tpl.shotFunction;
+        if (Object.keys(patch).length) shotsMod.updateShot(target, shotId, patch);
+      }
+      for (const draft of ((payload.prompts as Array<{ beatIndex: number | null; mode: string; text: string }>) ?? [])) {
+        const shotId = draft.beatIndex === null ? undefined : beatIndexToShot.get(draft.beatIndex);
+        if (!shotId || !draft.text) continue;
+        const prompt = promptMod.importRawPrompt(target, shotId, draft.text, (draft.mode as never) ?? 't2va', 'ai_compiler');
+        result.promptIds.push(prompt.id);
+      }
+      // Persist an editable production plan for the imported template.
+      const orderedShots = result.shotIds.map((id) => shotsMod.getShot(target, id)).sort((a, b) => a.order - b.order);
+      const items = orderedShots.map((shot, index) => ({
+        shotId: shot.id, order: index + 1, title: shot.title,
+        plannedDurationSeconds: shot.durationSeconds, h3Mode: shot.h3Mode, planningStatus: 'planned' as const,
+      }));
+      const saved = productionPlanMod.savePlan(target, {
+        items, goal: (payload.goal as Record<string, unknown>) ?? {}, mode: 'replace', source: options.source ?? 'user',
+      });
+      result.planVersion = saved.plan.version;
+      return finish();
+    }
+
+    throw new Error(`unsupported library entry kind: ${entry.kind}`);
+  } catch (error) {
+    await rollbackImportedMedia();
+    throw error;
+  }
 }
 
 // ---------------------------------------------------------------- management

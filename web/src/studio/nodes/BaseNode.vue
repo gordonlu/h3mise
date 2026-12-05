@@ -73,7 +73,7 @@ const aria = computed(() => `${t(`studio.node.${props.node.kind}`)} ${props.node
       </span>
     </header>
 
-    <div v-if="$slots.default" class="hf-body"><slot /></div>
+    <div v-if="$slots.default && props.lod !== 'overview'" class="hf-body"><slot /></div>
 
     <div v-if="inPorts.length || outPorts.length" class="hf-ports">
       <div class="hf-col hf-in">
@@ -90,7 +90,7 @@ const aria = computed(() => `${t(`studio.node.${props.node.kind}`)} ${props.node
       </div>
     </div>
 
-    <footer v-if="props.status || $slots.foot" class="hf-foot">
+    <footer v-if="(props.status || $slots.foot) && props.lod !== 'overview'" class="hf-foot">
       <span v-if="props.statusClass" class="hf-dot" :class="props.statusClass" />
       <span class="hf-status">{{ props.status }}</span>
       <slot name="foot" />

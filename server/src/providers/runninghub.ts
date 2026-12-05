@@ -432,10 +432,11 @@ export class RunningHubAiAppProvider implements VideoProvider {
         const money = Number(r.usage.consumeMoney ?? 0) || 0;
         const coins = Number(r.usage.consumeCoins ?? 0) || 0;
         const points = Number(r.usage.chargedPoint ?? 0) || 0;
-        const isPointMode = String(r.usage.settleMode ?? '').toUpperCase() === 'POINT' || (points > 0 && money === 0);
+        const explicitPointMode = String(r.usage.settleMode ?? '').toUpperCase() === 'POINT';
+        const isPointMode = (explicitPointMode && points > 0) || (points > 0 && money === 0);
         result.cost = {
-          credits: money > 0 ? money : (isPointMode ? points : 0),
-          unit: money > 0 ? 'CNY' : (isPointMode ? 'POINT' : 'CNY'),
+          credits: isPointMode ? points : (money > 0 ? money : 0),
+          unit: isPointMode ? 'POINT' : 'CNY',
           // RH 币: many accounts are pre-paid in coins instead of money.
           coins: coins > 0 ? coins : undefined,
           // RunningHub membership point billing (settleMode: "POINT", chargedPoint).

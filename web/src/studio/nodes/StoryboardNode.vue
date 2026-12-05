@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue';
 import type { NodeProps } from '@vue-flow/core';
 import type { CanvasNode, StoryboardNodeData } from '@h3mise/shared';
-import { mediaUrl } from '../../api/client';
+import { mediaThumbUrl } from '../../api/client';
 import { t } from '../../stores/locale';
 import { useStoryboardActions } from '../../composables/useStoryboardActions';
 import BaseNode from './BaseNode.vue';
@@ -45,7 +45,7 @@ async function regen(panelId: string, order: number): Promise<void> {
   >
     <div class="hf-board-grid" :style="{ gridTemplateColumns: `repeat(${Math.min(3, data.panelCount)}, 1fr)` }">
       <div v-for="panel in data.panels" :key="panel.id" class="hf-board-cell">
-        <img v-if="panel.assetId" :src="mediaUrl(panel.assetId)" loading="lazy" decoding="async" alt="" />
+        <img v-if="panel.assetId" :src="mediaThumbUrl(panel.assetId, 180)" loading="lazy" decoding="async" alt="" />
         <span v-else>{{ panel.order }}</span>
         <button
           v-if="data.status === 'ready'"

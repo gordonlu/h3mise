@@ -2,8 +2,6 @@
 
 [English](render-reliability.en.md) · [日本語](render-reliability.ja.md)
 
-本轮缺陷、前后指标和未解决边界见 [`render-reliability-report.md`](render-reliability-report.md)。
-
 本套工具用于验证不同 Agent 通过 H3Mise REST API 与真实 MCP stdio 接口提交、查询和等待持久化渲染任务时的可靠性与效率。测试 Agent 是确定性协议驱动器，不调用 LLM；所有端到端场景使用独立临时 `H3MISE_HOME`、随机端口和 Mock Provider，不访问付费服务，也不使用用户的 `~/.h3mise`。
 
 ## 测试分层

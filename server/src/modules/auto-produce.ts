@@ -231,7 +231,7 @@ export class AutoProduceService {
     let notifications = 0;
     let wake: () => void = () => undefined;
     let timer: ReturnType<typeof setTimeout> | null = null;
-    let aborted = false;
+    let aborted = Boolean(signal?.aborted);
     const off = this.bus.on((event) => {
       if (event.type !== 'auto.updated' || event.runId !== runId || !AUTO_PRODUCE_TERMINAL.includes(event.status)) return;
       notifications += 1;
@@ -264,7 +264,11 @@ export class AutoProduceService {
         timer = null;
         wake = () => undefined;
         if (aborted) return finish(run, false);
-        if (before === notifications && Date.now() >= deadline) return finish(this.getRun(p, runId), true);
+        if (before === notifications && Date.now() >= deadline) {
+          const latest = this.getRun(p, runId);
+          const settled = Boolean(latest && AUTO_PRODUCE_TERMINAL.includes(latest.status));
+          return finish(latest, !settled);
+        }
       }
     } finally {
       off();
@@ -434,13 +438,20 @@ export class AutoProduceService {
         const reasons = preflight.basic.flatMap((section) => section.checks).filter((check) => check.severity === 'error').map((check) => check.message);
         throw new Error(reasons.join('；') || '生成检查未通过');
       }
-      const rh = this.registry.getProfileForMode(mode); const comfy = this.registry.getComfyUiProfile();
+      const rh = this.registry.getProfileForMode(mode, intent.workflowId); const comfy = this.registry.getComfyUiProfile();
       const profileRef = run.settings.providerId === 'comfyui'
         ? { appId: `comfyui:${comfy.clientId}`, checkedAt: comfy.verification.checkedAt }
         : { appId: rh?.appId ?? run.settings.providerId, checkedAt: rh?.verification.checkedAt ?? null };
       const job = await this.queue.submitDetached({
         projectId: p.meta.id, shotId: shot.id, promptVersionId: prompt.id, provider: run.settings.providerId,
-        request: { provider: run.settings.providerId, aiAppId: run.settings.providerId === 'runninghub' ? rh?.appId ?? '' : 'comfyui-local', mode: intent.mode, promptVersionId: prompt.id, durationSeconds: intent.durationSeconds, aspectRatio: intent.aspectRatio, resolution: intent.resolution, megapixels: intent.megapixels, references: intent.references, providerParams: intent.providerParams },
+        request: {
+          provider: run.settings.providerId,
+          ...(intent.workflowId ? { workflowId: intent.workflowId } : {}),
+          aiAppId: run.settings.providerId === 'runninghub' ? rh?.appId ?? '' : 'comfyui-local',
+          mode: intent.mode, promptVersionId: prompt.id, durationSeconds: intent.durationSeconds,
+          aspectRatio: intent.aspectRatio, resolution: intent.resolution, megapixels: intent.megapixels,
+          references: intent.references, providerParams: intent.providerParams,
+        },
         intentHash: renderIntentHash(intent, profileRef),
       });
       // queue.submitDetached persists before returning. Checkpoint immediately;

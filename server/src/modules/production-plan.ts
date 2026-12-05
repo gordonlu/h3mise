@@ -297,11 +297,14 @@ export function savePlan(p: ProjectContext, input: SavePlanInput): SavePlanResul
       return mergeItem(existing, incoming, source, protectedConflicts);
     });
     // Never drop locked/user-protected existing items during an agent replace.
-    for (const existing of currentItems) {
-      if (incomingIds.has(existing.shotId)) continue;
-      if (existing.locked || (existing.userEditedFields?.length ?? 0) > 0 || existing.planningStatus === 'skipped') {
-        mergedItems.push(existing);
-        protectedConflicts.push({ shotId: existing.shotId, field: '*', reason: existing.locked ? 'locked_item' : 'user_edited' });
+    // The user's own replace save is authoritative and may remove items.
+    if (source !== 'user') {
+      for (const existing of currentItems) {
+        if (incomingIds.has(existing.shotId)) continue;
+        if (existing.locked || (existing.userEditedFields?.length ?? 0) > 0 || existing.planningStatus === 'skipped') {
+          mergedItems.push(existing);
+          protectedConflicts.push({ shotId: existing.shotId, field: '*', reason: existing.locked ? 'locked_item' : 'user_edited' });
+        }
       }
     }
     mergedItems.sort((a, b) => a.order - b.order);

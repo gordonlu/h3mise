@@ -974,7 +974,7 @@ function localizeRequirement(value: string): string {
 
     <!-- Workflow layout: 2-col desktop desk OR focused tabbed studio inspector -->
     <div class="workspace-grid">
-      <aside v-if="!props.compact || compactTab === 'overview'" class="side-col">
+      <aside v-show="!props.compact || compactTab === 'overview'" class="side-col">
         <section class="stage panel">
           <div class="panel-title spread">
             <span>{{ tr('shot.directorMonitor') }}</span>
@@ -1050,14 +1050,14 @@ function localizeRequirement(value: string): string {
         </div>
       </aside>
 
-      <div v-if="!props.compact || compactTab !== 'overview'" class="flow-col">
+      <div v-show="!props.compact || compactTab !== 'overview'" class="flow-col">
         <nav v-if="!props.compact" class="flow-nav">
           <button v-for="item in flowNav" :key="item.id" class="flow-chip" :class="[item.state, { active: activeFlowSection === item.id }]" @click="scrollToSection(item.id)">
             <i />{{ item.label }}<span v-if="item.count" class="flow-chip-count num">{{ item.count }}</span>
           </button>
         </nav>
 
-        <section v-if="!props.compact || compactTab === 'design'" id="sec-design" class="flow-section">
+        <section v-show="!props.compact || compactTab === 'design'" id="sec-design" class="flow-section">
           <div class="flow-head">
             <span class="flow-step">1</span>
             <strong>{{ tr('shot.plan.shotDesign') }}</strong>
@@ -1075,7 +1075,7 @@ function localizeRequirement(value: string): string {
           />
         </section>
 
-        <section v-if="!props.compact || compactTab === 'composer'" id="sec-composer" class="flow-section">
+        <section v-show="!props.compact || compactTab === 'composer'" id="sec-composer" class="flow-section">
           <div class="flow-head">
             <span class="flow-step">2</span>
             <strong>{{ tr('shot.composer.title') }}</strong>
@@ -1096,7 +1096,7 @@ function localizeRequirement(value: string): string {
           </div>
         </section>
 
-        <section v-if="!props.compact || compactTab === 'references'" id="sec-references" class="flow-section">
+        <section v-show="!props.compact || compactTab === 'references'" id="sec-references" class="flow-section">
           <div class="flow-head">
             <span class="flow-step">3</span>
             <strong>{{ tr('shot.tab.references') }}</strong>
@@ -1134,7 +1134,7 @@ function localizeRequirement(value: string): string {
           <ShotProductionPanel :shot="sShot" @updated="s.load" />
         </section>
 
-        <section v-if="!props.compact || compactTab === 'prompt'" id="sec-prompt" class="flow-section">
+        <section v-show="!props.compact || compactTab === 'prompt'" id="sec-prompt" class="flow-section">
           <div class="flow-head">
             <span class="flow-step">4</span>
             <strong>{{ tr('shot.tab.prompt') }}</strong>
@@ -1149,7 +1149,7 @@ function localizeRequirement(value: string): string {
           />
         </section>
 
-        <section v-if="!props.compact || compactTab === 'preflight'" id="sec-preflight" class="flow-section">
+        <section v-show="!props.compact || compactTab === 'preflight'" id="sec-preflight" class="flow-section">
           <div class="flow-head">
             <span class="flow-step">5</span>
             <strong>{{ tr('shot.tab.preflight') }}</strong>
@@ -1170,7 +1170,7 @@ function localizeRequirement(value: string): string {
           />
         </section>
 
-        <section v-if="!props.compact || compactTab === 'takes'" id="sec-takes" ref="takesSection" class="flow-section takes-section">
+        <section v-show="!props.compact || compactTab === 'takes'" id="sec-takes" ref="takesSection" class="flow-section takes-section">
           <div class="flow-head">
             <span class="flow-step">6</span>
             <strong>Takes</strong>
@@ -1203,7 +1203,7 @@ function localizeRequirement(value: string): string {
           </div>
         </section>
 
-        <section v-if="!props.compact || compactTab === 'external'" id="sec-external" class="flow-section">
+        <section v-show="!props.compact || compactTab === 'external'" id="sec-external" class="flow-section">
           <div class="flow-head">
             <span class="flow-step">7</span>
             <strong>{{ tr('shot.tab.external') }}</strong>

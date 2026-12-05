@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { closeSync, createWriteStream, openSync } from 'node:fs';
+import { closeSync, createWriteStream, existsSync, openSync } from 'node:fs';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
 import { createRequire } from 'node:module';
@@ -18,6 +18,24 @@ export async function freePort() {
   const port = server.address().port;
   await new Promise((resolve) => server.close(resolve));
   return port;
+}
+
+/** Locate a Chrome/Chromium binary for the CDP browser E2Es. `CHROME_BIN`
+ * always wins; otherwise check the common Linux, macOS and Windows paths. */
+export function resolveBrowserBinary() {
+  const candidates = [
+    process.env.CHROME_BIN,
+    '/usr/bin/google-chrome',
+    '/usr/bin/google-chrome-stable',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+  ].filter(Boolean);
+  return candidates.find((candidate) => existsSync(candidate)) ?? candidates[0];
 }
 
 export class Recorder {
@@ -56,12 +74,13 @@ export class Recorder {
 }
 
 export class ServiceProcess {
-  constructor({ targetRoot, home, port, logPath, record }) {
+  constructor({ targetRoot, home, port, logPath, record, serveWeb = false }) {
     this.targetRoot = targetRoot;
     this.home = home;
     this.port = port;
     this.logPath = logPath;
     this.record = record;
+    this.serveWeb = serveWeb;
     this.child = null;
     this.exit = null;
     this.base = `http://127.0.0.1:${port}`;
@@ -85,7 +104,7 @@ export class ServiceProcess {
         ...process.env,
         H3MISE_HOME: this.home,
         H3MISE_PROVIDER: 'mock',
-        H3MISE_SERVE_WEB: '0',
+        H3MISE_SERVE_WEB: this.serveWeb ? '1' : '0',
         RUNNINGHUB_API_KEY: '',
         PORT: String(this.port),
       },
@@ -274,7 +293,11 @@ export class McpClient {
   }
 
   async call(name, args = {}) {
-    const timeoutMs = ['wait_render_job', 'wait_auto_produce'].includes(name) ? Number(args.timeoutSeconds ?? 25) * 1000 + 5_000 : 10_000;
+    const timeoutMs = ['wait_render_job', 'wait_auto_produce', 'wait_render_jobs', 'wait_background_job'].includes(name)
+      ? Number(args.timeoutSeconds ?? 25) * 1000 + 8_000
+      : ['export_timeline', 'quick_build_timeline', 'prepare_render_batch', 'submit_render_batch', 'apply_story_plan', 'bulk_create_bindings', 'select_takes', 'undo_change_set', 'remake_shots', 'save_production_plan', 'bulk_update_shots', 'publish_to_library', 'import_library_item', 'update_library_item', 'delete_library_item'].includes(name)
+        ? 45_000
+        : 10_000;
     const result = await this.rpc('tools/call', { name, arguments: args }, timeoutMs);
     const text = result?.content?.[0]?.text ?? '';
     if (result?.isError) throw new Error(text || `MCP ${name} failed`);

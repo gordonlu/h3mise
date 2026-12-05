@@ -2,7 +2,7 @@
 
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ProjectStore } from '../src/project-store.js';
@@ -95,4 +95,49 @@ test('story projects isolate production by episode while keeping one project wor
   } finally {
     ctx.close();
   }
+});
+
+test('scanProjectsDir relocates moved/copied homes without duplicate projects', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'h3mise-relocate-'));
+  const registry = new Db(join(root, 'registry.db'));
+  migrate(registry, REGISTRY_MIGRATIONS);
+  const projectsDir = join(root, 'projects');
+  mkdirSync(projectsDir, { recursive: true });
+  live.push({ root, registry });
+
+  // Case 1: folder name carries the stable 8-hex id suffix; the registry row
+  // still records an absolute path from the old machine/location.
+  const stableId = 'proj-abcd1234';
+  const folder = `moved-mv-${stableId.slice(5)}.h3studio`;
+  mkdirSync(join(projectsDir, folder), { recursive: true });
+  writeFileSync(join(projectsDir, folder, 'project.json'), JSON.stringify({ title: 'Moved MV' }));
+  registry.run(
+    'INSERT INTO projects (id, title, format, dir_path, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+    [stableId, 'Moved MV', 'story', `/old/home/projects/${folder}`, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'],
+  );
+
+  // Case 2: renamed folder (no id suffix) matched by unique basename.
+  const renamedId = 'proj-deadbeef';
+  const renamedFolder = 'custom-renamed.h3studio';
+  mkdirSync(join(projectsDir, renamedFolder), { recursive: true });
+  registry.run(
+    'INSERT INTO projects (id, title, format, dir_path, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+    [renamedId, 'Renamed', 'story', `/old/home/projects/${renamedFolder}`, '2026-01-02T00:00:00.000Z', '2026-01-02T00:00:00.000Z'],
+  );
+
+  const store = new ProjectStore(registry, projectsDir);
+  const scanned = await store.scanProjectsDir();
+
+  const rows = registry.all<{ id: string; dir_path: string }>('SELECT id, dir_path FROM projects ORDER BY id');
+  assert.equal(rows.length, 2, 'no duplicate rows inserted');
+  const moved = rows.find((r) => r.id === stableId)!;
+  assert.ok(moved.dir_path.endsWith(join('projects', folder)), `relocated suffix path: ${moved.dir_path}`);
+  assert.ok(moved.dir_path.startsWith(root), 'path rewritten into the copied home');
+  const renamed = rows.find((r) => r.id === renamedId)!;
+  assert.ok(renamed.dir_path.endsWith(join('projects', renamedFolder)), 'basename fallback relocates renamed folder');
+  assert.equal(scanned.length, 2);
+
+  // A second scan is idempotent once absolute paths match.
+  await store.scanProjectsDir();
+  assert.equal(registry.all('SELECT id FROM projects').length, 2);
 });

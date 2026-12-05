@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { createApiClient } from './h3mise-api.mjs';
 
 const API_BASE = (process.env.H3MISE_API_URL ?? 'http://127.0.0.1:4789').replace(/\/$/, '');
-const api = createApiClient(API_BASE);
+const api = createApiClient(API_BASE, fetch, { defaultHeaders: { 'X-H3Mise-Agent-Surface': 'mcp' } });
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const execFileAsync = promisify(execFile);
 
@@ -601,6 +601,357 @@ const tools = [
     inputSchema: objectSchema(),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   },
+
+  // --- Agent Cockpit: status, resume, handoff -----------------------------
+  {
+    name: 'get_production_cockpit',
+    description: 'ONE compact call for whole-project status and resuming work: phase, stage counts, per-shot rows (prompt/preflight/job/take/timeline ids), active jobs with provider task ids, review queue with poster/video URLs, active auto-produce run, blockers, concrete nextActions with ready-to-use tool args, and restart-safe recovery info. Call this FIRST in a new/interrupted session instead of many list_* calls. sections optionally trims to named top-level keys (e.g. "shots,activeJobs,reviewQueue,nextActions").',
+    inputSchema: objectSchema({
+      sections: { type: 'string', description: 'Optional comma-separated top-level sections to include (base identity/progress always included).' },
+      providerId: { type: 'string', enum: ['mock', 'runninghub', 'comfyui'] },
+    }),
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'export_production_handoff',
+    description: 'Generate a human/agent-readable Markdown resume brief from canonical project state and persist it to handoff/RESUME.md inside the project (returned path + URL). Derived report only; it never becomes a second source of truth. Use after interruptions or to let the user inspect progress.',
+    inputSchema: objectSchema({ providerId: { type: 'string', enum: ['mock', 'runninghub', 'comfyui'] } }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+
+  // --- Bulk planning, assets and configuration ----------------------------
+  {
+    name: 'apply_story_plan',
+    description: 'Atomically write a whole MV/episode Beat board (up to 200 beats) and optionally materialize all missing Shots in one call — the batch replacement for repeated create_beat + materialize_story_shots. Mode "replace" (default) restructures canonical Beats in place; "append" adds. Reapplying the same board is the intended idempotent update path.',
+    inputSchema: objectSchema({
+      beats: { type: 'array', items: { type: 'object', additionalProperties: true }, description: 'Beat drafts: {title, category, summary, durationSeconds (1-15), location?, characters?, sequenceId?}.' },
+      mode: { type: 'string', enum: ['replace', 'append'] },
+      createMissingShots: { type: 'boolean', description: 'Create uncovered Shots in the same transaction. Default false; set true for MV planning.' },
+    }, ['beats']),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'bulk_create_shots',
+    description: 'Create many Shots in one call without inference. Prefer apply_story_plan when planning from Beats.',
+    inputSchema: objectSchema({ items: { type: 'array', items: { type: 'object', additionalProperties: true } } }, ['items']),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'bulk_update_shots',
+    description: 'Patch safe Shot fields on many shots in one call. Either {ids, patch} for one shared patch or {items:[{shotId,...patch}]} for per-shot values. Per-shot failures are collected in skipped[] and do not abort the batch.',
+    inputSchema: objectSchema({
+      ids: { type: 'array', items: { type: 'string' } },
+      patch: { type: 'object', additionalProperties: true, description: 'Shared patch, e.g. {h3Mode:"i2va", aspectRatio:"16:9", durationSeconds:3}.' },
+      items: { type: 'array', items: { type: 'object', additionalProperties: true }, description: 'Per-shot items containing shotId plus patch fields.' },
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'bulk_import_media',
+    description: 'Import many local image/video/audio paths into the project in one call. Per-file failures are collected in skipped[].',
+    inputSchema: objectSchema({
+      paths: { type: 'array', items: { type: 'string' }, description: 'Absolute local paths.' },
+      items: { type: 'array', items: { type: 'object', additionalProperties: true }, description: 'Optional [{path, label}] form.' },
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'bulk_create_bindings',
+    description: 'Bind reused assets to many Shots in one call. Two shapes: explicit items[] (full create_reference_binding payloads), or fan-out {assetId, shotIds[], roles[], ...shared} to bind ONE recurring identity/scene/frame asset across many shots — the main MV asset-reuse tool. Per-item failures are collected in skipped[].',
+    inputSchema: objectSchema({
+      items: { type: 'array', items: { type: 'object', additionalProperties: true } },
+      assetId: stringProp('Shared media asset id for shotIds[] fan-out.'),
+      shotIds: { type: 'array', items: { type: 'string' } },
+      roles: { type: 'array', items: { type: 'string' }, description: 'Reference roles required for fan-out, e.g. ["first_frame"] or ["identity"].' },
+      framePolicy: { type: 'string', enum: ['unassigned', 'crop', 'outpaint', 'reference_only'] },
+      referenceUse: { type: 'string', enum: ['general', 'face', 'full_body', 'costume', 'pose', 'expression', 'three_view', 'seated', 'scene_plate', 'lighting', 'camera', 'performance'] },
+      label: { type: 'string' },
+      preserve: { type: 'array', items: { type: 'string' } },
+      ignore: { type: 'array', items: { type: 'string' } },
+      audioPolicy: { type: ['object', 'null'], additionalProperties: true },
+      targetEntityId: { type: ['string', 'null'] },
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+
+  // --- Batch prompt/preflight/render/wait ----------------------------------
+  {
+    name: 'get_render_batch_plan',
+    description: 'Read-only readiness classification for every Shot (ready/active/done/needs_selection/waiting_dependency/needs_assets/needs_prompt/needs_preflight/blocked) with prompt/preflight ids and counts. Does not write.',
+    inputSchema: objectSchema({ providerId: { type: 'string', enum: ['mock', 'runninghub', 'comfyui'] }, megapixels: { type: 'number' } }),
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'prepare_render_batch',
+    description: 'One call to compile missing/stale deterministic Prompts AND run Preflight for every eligible Shot in the batch plan. Returns prepared[] and skipped[] plus the refreshed plan. Never submits renders.',
+    inputSchema: objectSchema({ providerId: { type: 'string', enum: ['mock', 'runninghub', 'comfyui'] }, megapixels: { type: 'number' } }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'submit_render_batch',
+    description: 'Submit a wave of renders through the SAME gates as submit_render (intent, Preflight, per-shot lock, concurrency). With no target list it submits every "ready" Shot from the batch plan; pass shotIds or shots[{shotId,promptVersionId}] for an explicit wave. Active-job/candidate/blocked shots are skipped with reasons. Paid providers require confirmPaid=true on this exact call. RunningHub also requires expectedJobs equal to the exact number about to submit; a mismatch submits nothing.',
+    inputSchema: objectSchema({
+      providerId: { type: 'string', enum: ['mock', 'runninghub', 'comfyui'] },
+      shotIds: { type: 'array', items: { type: 'string' } },
+      shots: { type: 'array', items: { type: 'object', additionalProperties: true } },
+      durationSeconds: { type: 'number', minimum: 1, maximum: 15 },
+      aspectRatio: { type: 'string' },
+      megapixels: { type: 'number', enum: [0.6, 0.8, 1, 1.2, 1.4, 1.6, 1.8, 2, 2.0736] },
+      workflowId: { type: ['string', 'null'] },
+      providerParams: { type: 'object', additionalProperties: true },
+      confirmPaid: { type: 'boolean', description: 'Must be true for runninghub/comfyui.' },
+      expectedJobs: { type: 'integer', minimum: 1, description: 'RunningHub only: exact number of shots about to be submitted. Required for every paid batch; nothing is submitted on a mismatch.' },
+    }, ['providerId']),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  },
+  {
+    name: 'wait_render_jobs',
+    description: 'Bounded aggregate wait for MANY render jobs in one tool call. settle="all" (default) returns when all terminal or at timeout; settle="any" returns as soon as one job settles (review early takes while the rest render). timedOut=true is not failure: repeat with the same jobIds/projectId. Use activeJobIds from get_production_cockpit after an interruption.',
+    inputSchema: objectSchema({
+      jobIds: { type: 'array', items: { type: 'string' } },
+      projectId: stringProp('Owning project ID (strongly recommended; job IDs repeat across projects).'),
+      timeoutSeconds: { type: 'integer', minimum: 1, maximum: 30 },
+      settle: { type: 'string', enum: ['all', 'any'] },
+    }, ['jobIds']),
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+
+  // --- Review and selection -------------------------------------------------
+  {
+    name: 'list_review_queue',
+    description: 'Compact candidate-Take worklist grouped for review (shot order, take ids, poster/video URLs, recorded verdicts/change requests). Equivalent to cockpit sections=reviewQueue,shots. Open media with prepare_take_review before creative judgment.',
+    inputSchema: objectSchema(),
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'select_take',
+    description: 'Select one candidate Take as the Shot winner (reversible: selecting another Take demotes it). Re-selection invalidates stale timeline clips and resolves frame-bridge dependents. Does not delete anything.',
+    inputSchema: objectSchema({ takeId: stringProp('Exact Take ID from list_review_queue / inspect_shot.') }, ['takeId']),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'reject_take',
+    description: 'Mark one candidate Take rejected so it leaves the review queue and batch plan. Rejected Takes are not deleted; deletion remains a UI-only explicit action.',
+    inputSchema: objectSchema({ takeId: stringProp('Exact Take ID.') }, ['takeId']),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'select_takes',
+    description: 'Batch select Takes at the review checkpoint. Pass selections:[{takeId}] (or [{shotId}] to select the newest candidate of each shot), or takeIds[]. Side effects match select_take per item; failures are collected in skipped[]. Users may also select/reject directly in the UI — re-read the cockpit before batch selecting to avoid overriding human choices.',
+    inputSchema: objectSchema({
+      selections: { type: 'array', items: { type: 'object', additionalProperties: true } },
+      takeIds: { type: 'array', items: { type: 'string' } },
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+
+  // --- Timeline, film check, export ---------------------------------------
+  {
+    name: 'get_timeline',
+    description: 'Read the current timeline document: ordered clips (shotId/takeId/trims/transitions/looks/audio), master audio line and updatedAt.',
+    inputSchema: objectSchema(),
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'quick_build_timeline',
+    description: 'Append every selected Take that is missing from the timeline in Shot order. Existing clips, trims, transitions and audio are untouched. The fast path after batch Take selection.',
+    inputSchema: objectSchema(),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'add_timeline_clip',
+    description: 'Add one clip from a SELECTED Take with optional trimIn/trimOut seconds. Timeline accepts selected Takes only.',
+    inputSchema: objectSchema({
+      shotId: stringProp('Shot ID.'), takeId: stringProp('Selected Take ID.'),
+      trimIn: { type: 'number', minimum: 0 }, trimOut: { type: ['number', 'null'] },
+    }, ['shotId', 'takeId']),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'run_film_check',
+    description: 'Run the deterministic pre-export film check (coverage, selected takes, durations, audio and timeline consistency). Read-only; export runs the same gate server-side.',
+    inputSchema: objectSchema(),
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'export_timeline',
+    description: 'Start a local FFmpeg timeline export background job (film-check gated). Returns jobId; follow with wait_background_job or inspect_jobs. Local and free; never submits a render.',
+    inputSchema: objectSchema({ title: { type: 'string', description: 'Optional export file title.' } }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'wait_background_job',
+    description: 'Bounded wait for a local background job (timeline export, composer preview) from inspect_jobs. Polls GET /api/jobs/:id for up to 30s; timedOut=true is not failure, call again with the same jobId. Returns the job including result.relPath on done.',
+    inputSchema: objectSchema({ jobId: stringProp('Background job ID returned by export_timeline/export_shot_composer.'), timeoutSeconds: { type: 'integer', minimum: 1, maximum: 30 } }, ['jobId']),
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'list_timeline_exports',
+    description: 'List persisted timeline exports with relative paths, URLs, durations and creation time.',
+    inputSchema: objectSchema(),
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+  },
+
+  // --- Change history + safe undo ----------------------------------------
+  {
+    name: 'list_change_history',
+    description: 'List the append-only journal of agent/batch and user changes (newest first): source (agent/user), kind, summary, item counts, undoable flag and undo status. Use before undo_change_set to show the user what an agent operation changed.',
+    inputSchema: objectSchema({ limit: { type: 'integer', minimum: 1, maximum: 500 } }),
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'get_change_set',
+    description: 'Read one change set with per-entity before/after snapshots and any stored undo results.',
+    inputSchema: objectSchema({ changeSetId: stringProp('Exact change set ID (chg-###).') }, ['changeSetId']),
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'undo_change_set',
+    description: 'Safely reverse a journaled change set. Restores shot fields/bindings/selections/timeline clips with optimistic conflict checks; never deletes generated Takes, never cancels/resubmits render jobs and never removes exports (those items are reported preserved). Preview with dryRun=true first; force=true restores even if the entity was edited afterwards (may overwrite later manual edits). Undo itself is journaled and idempotent.',
+    inputSchema: objectSchema({
+      changeSetId: stringProp('Change set ID to undo.'),
+      dryRun: { type: 'boolean', description: 'Return the per-item undo plan without mutating.' },
+      force: { type: 'boolean', description: 'Override conflict protection for entities changed after the operation.' },
+    }, ['changeSetId']),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+
+  // --- Impact analysis + scoped remake ------------------------------------
+  {
+    name: 'get_impact_analysis',
+    description: 'Current-state staleness report across all shots after asset/prompt/duration/plan changes: per-shot impactLevel (in_flight/regenerate/recheck/review/up_to_date/ready/not_started), exact stale flags and reasons, artifact IDs, and scoped shot lists (remakeShotIds/prepareShotIds/reviewShotIds). Use this to avoid a wasteful full re-production.',
+    inputSchema: objectSchema({
+      assetId: stringProp('Optional: scope to shots currently bound to this media asset.'),
+      shotIds: { type: 'array', items: { type: 'string' }, description: 'Optional scope list (comma list is also accepted by REST).' },
+    }),
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'preview_change_impact',
+    description: 'Preview the affected scope of a hypothetical change BEFORE applying it. Descriptor examples: {type:"asset",assetId} for replacing a reference image; {type:"shot_update",updates:[{shotId,patch:{durationSeconds:4}}]}; {type:"prompt",shotIds:[...]}; {type:"all"}. Returns the same impact report shape in preview mode.',
+    inputSchema: objectSchema({ descriptor: { type: 'object', additionalProperties: true, description: 'ImpactDescriptor object.' } }, ['descriptor']),
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'remake_shots',
+    description: 'Scoped partial remake: recompile stale Prompts/Preflights and submit renders ONLY for the given shotIds, or by default for impact-analysis regenerateShotIds. Existing Takes and unaffected shots are preserved; active-job and duplicate gates still apply. Paid providers require confirmPaid=true. Returns prepared/submitted/skipped.',
+    inputSchema: objectSchema({
+      shotIds: { type: 'array', items: { type: 'string' } },
+      providerId: { type: 'string', enum: ['mock', 'runninghub', 'comfyui'] },
+      megapixels: { type: 'number', enum: [0.6, 0.8, 1, 1.2, 1.4, 1.6, 1.8, 2, 2.0736] },
+      confirmPaid: { type: 'boolean' },
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  },
+
+  // --- Reviewable production plan ----------------------------------------
+  {
+    name: 'get_production_plan',
+    description: 'Read the reviewable production plan (goal + ordered per-shot intent items, locks/userEditedFields, approval status, version history) together with DERIVED per-item execution state from the live Cockpit (stage, selectedTakeId, candidates, active jobs, timeline). Plan intent and actual execution are separate; execution is reconciled at read time and never copied into the plan. Approval snapshots inputs; later Shot/duration/reference/Prompt edits appear as staleFields and executionState "stale", and an old plan is never executed over them.',
+    inputSchema: objectSchema({ includeCockpit: { type: 'boolean', description: 'Include the full cockpit payload alongside the plan.' } }),
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'save_production_plan',
+    description: 'Agent save/merge of the production plan. Items keyed by shotId; merge mode (default) preserves absent existing items and never overwrites locked or userEditedFields — protected fields are returned in protected[]. Pass baseRevision for optimistic concurrency (409 stale_plan if the user saved newer). Replace mode still retains locked/user-edited/skipped items. Each save is an immutable version and starts a draft, so a changed plan must be re-approved before it is treated as an execution checkpoint.',
+    inputSchema: objectSchema({
+      goal: { type: 'object', additionalProperties: true },
+      items: { type: 'array', items: { type: 'object', additionalProperties: true } },
+      mode: { type: 'string', enum: ['merge', 'replace'] },
+      baseRevision: { type: 'integer' },
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'update_production_plan_item',
+    description: 'Adjust one plan item (plannedDurationSeconds, h3Mode, planningStatus planned/approved/skipped, intent, notes, lock). User-originated edits mark fields user-edited and protected from later agent merges.',
+    inputSchema: objectSchema({
+      shotId: stringProp('Shot ID the plan item is keyed by.'),
+      plannedDurationSeconds: { type: 'number', minimum: 1, maximum: 15 },
+      h3Mode: { type: 'string', enum: H3_MODES },
+      planningStatus: { type: 'string', enum: ['planned', 'approved', 'skipped'] },
+      intent: { type: 'string' },
+      notes: { type: 'string' },
+      locked: { type: 'boolean' },
+    }, ['shotId']),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'approve_production_plan',
+    description: 'Approve the current plan (status approved) or set it back to draft/archived. Approval is a review gate for the user; it does not auto-submit renders.',
+    inputSchema: objectSchema({ status: { type: 'string', enum: ['approved', 'draft', 'archived'] } }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+
+  // --- Cross-project reuse library ---------------------------------------
+  {
+    name: 'search_library',
+    description: 'Search the global cross-project reuse library (characters, scenes, costumes, media, prompts and production-plan templates accumulated from all projects). Full-text across name, description, tags and payload; optional kind/tag/favorite filters. Entries are global; importing COPIES them into the currently open project, keeping projects independent.',
+    inputSchema: objectSchema({
+      query: { type: 'string', description: 'Search tokens (all must match). Empty lists recent entries.' },
+      kind: { type: 'string', enum: ['media', 'character', 'scene', 'costume', 'prop', 'vehicle', 'creature', 'prompt', 'plan'] },
+      tag: { type: 'string' },
+      favorite: { type: 'boolean' },
+      limit: { type: 'integer', minimum: 1, maximum: 500 },
+    }),
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'list_library',
+    description: 'List global library entries, optionally filtered by kind/tag/favorite. Prefer search_library when the agent has a query.',
+    inputSchema: objectSchema({
+      kind: { type: 'string', enum: ['media', 'character', 'scene', 'costume', 'prop', 'vehicle', 'creature', 'prompt', 'plan'] },
+      tag: { type: 'string' },
+      favorite: { type: 'boolean' },
+      limit: { type: 'integer', minimum: 1, maximum: 500 },
+    }),
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'get_library_item',
+    description: 'Read one library entry including its structured payload (entity traits/states, prompt text/mode, or plan template beats/shots/prompts) and stored file metadata.',
+    inputSchema: objectSchema({ itemId: stringProp('Exact library entry ID (lib-###).') }, ['itemId']),
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'publish_to_library',
+    description: 'Publish/reuse a source FROM the currently open project into the global library. kind+sourceId: media=<media id>, character/scene/prop/vehicle/creature=<entity id>, costume=<characterState id>, prompt=<promptVersionId>, plan=<production plan version (omit for latest)>. Binary files are copied into global storage so the entry survives source-project deletion; identical kind+source is deduplicated unless allowDuplicate.',
+    inputSchema: objectSchema({
+      kind: { type: 'string', enum: ['media', 'character', 'scene', 'costume', 'prop', 'vehicle', 'creature', 'prompt', 'plan'] },
+      sourceId: stringProp('Source entity/media/state/prompt ID; for plan use the plan version number as a string or "latest".'),
+      name: { type: 'string' }, description: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } },
+      planVersion: { type: 'integer', description: 'Optional explicit production plan version for kind=plan.' },
+      allowDuplicate: { type: 'boolean' },
+    }, ['kind', 'sourceId']),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'import_library_item',
+    description: 'Copy a global library entry INTO the currently open project (new independent IDs; no live link). media/entity/costume import files and entities; prompt requires target shotId and creates a new immutable PromptVersion; plan instantiates beats+shots, shot settings and prompt drafts (append by default; mode=replace restructures) and saves an editable production plan. Optional bindShotId+roles binds imported media to a Shot.',
+    inputSchema: objectSchema({
+      itemId: stringProp('Library entry ID.'),
+      shotId: stringProp('Target Shot for prompt import; also default binding target.'),
+      bindShotId: { type: 'string', description: 'Bind imported media to this shot.' },
+      roles: { type: 'array', items: { type: 'string' }, description: 'Binding roles when bindShotId is set, e.g. ["first_frame"] or ["identity"].' },
+      mode: { type: 'string', enum: ['append', 'replace'], description: 'Plan instantiation mode; default append (non-destructive).' },
+    }, ['itemId']),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'update_library_item',
+    description: 'Rename, describe, tag or favorite a library entry.',
+    inputSchema: objectSchema({
+      itemId: stringProp('Library entry ID.'),
+      name: { type: 'string' }, description: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } }, favorite: { type: 'boolean' },
+    }, ['itemId']),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'delete_library_item',
+    description: 'Delete a global library entry and its copied library file. This does NOT affect projects that already imported copies.',
+    inputSchema: objectSchema({ itemId: stringProp('Library entry ID.') }, ['itemId']),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  },
 ];
 
 function compactRenderJob(job, includeSnapshots = false) {
@@ -672,6 +1023,36 @@ async function waitAutoProduce(args) {
   } finally {
     clearTimeout(abortTimer);
   }
+}
+
+async function waitBackgroundJob(args) {
+  const jobId = requireString(args, 'jobId');
+  const timeoutSeconds = args.timeoutSeconds === undefined ? 25 : Number(args.timeoutSeconds);
+  if (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 30) {
+    throw new Error('timeoutSeconds must be an integer from 1 to 30');
+  }
+  const deadline = Date.now() + timeoutSeconds * 1000;
+  let job = await api('GET', `/api/jobs/${encodeURIComponent(jobId)}`);
+  while (job && job.status === 'running' && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    job = await api('GET', `/api/jobs/${encodeURIComponent(jobId)}`);
+  }
+  const terminal = job && ['done', 'failed', 'cancelled'].includes(job.status);
+  return {
+    job,
+    terminal: Boolean(terminal),
+    timedOut: !terminal,
+    timeoutSeconds,
+    ...(job?.status === 'done' && job.result?.relPath ? { exportRelPath: job.result.relPath } : {}),
+  };
+}
+
+function cockpitQuery(args = {}) {
+  const query = new URLSearchParams();
+  if (args.sections) query.set('sections', Array.isArray(args.sections) ? args.sections.join(',') : String(args.sections));
+  if (args.providerId) query.set('providerId', String(args.providerId));
+  const suffix = query.toString();
+  return `/api/agent/cockpit${suffix ? `?${suffix}` : ''}`;
 }
 
 function requireString(args, key) {
@@ -935,6 +1316,237 @@ async function callTool(name, args = {}) {
       return api('PUT', '/api/providers/runninghub/storyboard-profile', update);
     }
     case 'detect_runninghub_storyboard_nodes': return api('POST', '/api/providers/runninghub/storyboard-profile/verify', {});
+
+    // --- Agent Cockpit ------------------------------------------------------
+    case 'get_production_cockpit': return api('GET', cockpitQuery(args));
+    case 'export_production_handoff': return api('POST', '/api/agent/handoff', {
+      write: true,
+      ...(args.providerId ? { providerId: args.providerId } : {}),
+    });
+
+    // --- Bulk planning/assets/config ---------------------------------------
+    case 'apply_story_plan': {
+      if (!Array.isArray(args.beats) || !args.beats.length) throw new Error('beats[] is required');
+      return api('POST', '/api/story/beats/apply-proposal', {
+        beats: args.beats,
+        mode: args.mode === 'append' ? 'append' : 'replace',
+        createMissingShots: args.createMissingShots === true,
+      });
+    }
+    case 'bulk_create_shots': {
+      if (!Array.isArray(args.items) || !args.items.length) throw new Error('items[] is required');
+      return api('POST', '/api/shots/bulk', { items: args.items });
+    }
+    case 'bulk_update_shots': {
+      if (Array.isArray(args.items) && args.items.length) {
+        return api('POST', '/api/shots/bulk-update', { items: args.items });
+      }
+      if (Array.isArray(args.ids) && args.ids.length && args.patch && typeof args.patch === 'object') {
+        return api('POST', '/api/shots/bulk-update', { ids: args.ids, patch: args.patch });
+      }
+      throw new Error('provide items[] or {ids[], patch}');
+    }
+    case 'bulk_import_media': {
+      if (Array.isArray(args.items) && args.items.length) {
+        return api('POST', '/api/assets/media/import-paths', { items: args.items });
+      }
+      if (Array.isArray(args.paths) && args.paths.length) {
+        return api('POST', '/api/assets/media/import-paths', { paths: args.paths });
+      }
+      throw new Error('provide paths[] or items[]');
+    }
+    case 'bulk_create_bindings': {
+      if (Array.isArray(args.items) && args.items.length) {
+        return api('POST', '/api/assets/bindings/bulk', { items: args.items });
+      }
+      if (args.assetId && Array.isArray(args.shotIds) && args.shotIds.length && Array.isArray(args.roles) && args.roles.length) {
+        return api('POST', '/api/assets/bindings/bulk', {
+          assetId: args.assetId, shotIds: args.shotIds, roles: args.roles,
+          ...(args.framePolicy ? { framePolicy: args.framePolicy } : {}),
+          ...(args.referenceUse ? { referenceUse: args.referenceUse } : {}),
+          ...(args.label ? { label: args.label } : {}),
+          ...(args.preserve ? { preserve: args.preserve } : {}),
+          ...(args.ignore ? { ignore: args.ignore } : {}),
+          ...(args.audioPolicy ? { audioPolicy: args.audioPolicy } : {}),
+          ...(args.targetEntityId !== undefined ? { targetEntityId: args.targetEntityId } : {}),
+        });
+      }
+      throw new Error('provide items[] or {assetId, shotIds[], roles[]}');
+    }
+
+    // --- Batch prompt/preflight/render/wait --------------------------------
+    case 'get_render_batch_plan': {
+      const query = new URLSearchParams();
+      if (args.providerId) query.set('providerId', args.providerId);
+      if (args.megapixels !== undefined) query.set('megapixels', String(args.megapixels));
+      const suffix = query.toString();
+      return api('GET', `/api/render/batch/plan${suffix ? `?${suffix}` : ''}`);
+    }
+    case 'prepare_render_batch': return api('POST', '/api/render/batch/prepare', {
+      providerId: args.providerId ?? 'mock',
+      ...(args.megapixels !== undefined ? { megapixels: args.megapixels } : {}),
+    });
+    case 'submit_render_batch': {
+      const providerId = typeof args.providerId === 'string' && args.providerId.trim() ? args.providerId.trim() : 'mock';
+      if (providerId !== 'mock' && args.confirmPaid !== true) {
+        throw new Error('confirmPaid=true is required for every paid batch submission');
+      }
+      const explicitTargets = Array.isArray(args.shots) ? args.shots.length
+        : Array.isArray(args.shotIds) ? args.shotIds.length : null;
+      if (providerId === 'runninghub') {
+        const expected = Number(args.expectedJobs);
+        if (!Number.isInteger(expected) || expected < 1) {
+          throw new Error('expectedJobs must be the exact positive number of Shots about to be submitted for RunningHub; nothing was submitted');
+        }
+        if (explicitTargets !== null && expected !== explicitTargets) {
+          throw new Error(`expectedJobs=${expected} does not match the explicit ${explicitTargets} target(s); nothing was submitted`);
+        }
+      }
+      const body = {
+        providerId,
+        ...(args.shotIds !== undefined ? { shotIds: args.shotIds } : {}),
+        ...(args.shots !== undefined ? { shots: args.shots } : {}),
+        ...(args.durationSeconds !== undefined ? { durationSeconds: args.durationSeconds } : {}),
+        ...(args.aspectRatio !== undefined ? { aspectRatio: args.aspectRatio } : {}),
+        ...(args.megapixels !== undefined ? { megapixels: args.megapixels } : {}),
+        ...(args.workflowId !== undefined ? { workflowId: args.workflowId } : {}),
+        ...(args.providerParams !== undefined ? { providerParams: args.providerParams } : {}),
+        ...(args.confirmPaid === true ? { confirmed: true } : {}),
+        ...(args.expectedJobs !== undefined ? { expectedJobs: Number(args.expectedJobs) } : {}),
+      };
+      return api('POST', '/api/render/batch/submit', body);
+    }
+    case 'wait_render_jobs': {
+      if (!Array.isArray(args.jobIds) || !args.jobIds.length) throw new Error('jobIds[] is required');
+      return api('POST', '/api/render/batch/wait', {
+        jobIds: args.jobIds.map(String),
+        ...(args.projectId ? { projectId: args.projectId } : {}),
+        ...(args.timeoutSeconds !== undefined ? { timeoutSeconds: args.timeoutSeconds } : {}),
+        ...(args.settle ? { settle: args.settle } : {}),
+      });
+    }
+
+    // --- Review/selection ---------------------------------------------------
+    case 'list_review_queue': return api('GET', '/api/agent/cockpit?sections=reviewQueue,shots,stageCounts,progress');
+    case 'select_take': return api('POST', `/api/takes/${encodeURIComponent(requireString(args, 'takeId'))}/select`, {});
+    case 'reject_take': return api('POST', `/api/takes/${encodeURIComponent(requireString(args, 'takeId'))}/reject`, {});
+    case 'select_takes': {
+      if (Array.isArray(args.selections) && args.selections.length) {
+        return api('POST', '/api/takes/batch-select', { selections: args.selections });
+      }
+      if (Array.isArray(args.takeIds) && args.takeIds.length) {
+        return api('POST', '/api/takes/batch-select', { takeIds: args.takeIds });
+      }
+      throw new Error('provide selections[] or takeIds[]');
+    }
+
+    // --- Timeline/export ----------------------------------------------------
+    case 'get_timeline': return api('GET', '/api/timeline');
+    case 'quick_build_timeline': return api('POST', '/api/timeline/quick-build', {});
+    case 'add_timeline_clip': return api('POST', '/api/timeline/clips', {
+      shotId: requireString(args, 'shotId'),
+      takeId: requireString(args, 'takeId'),
+      ...(args.trimIn !== undefined ? { trimIn: args.trimIn } : {}),
+      ...(args.trimOut !== undefined ? { trimOut: args.trimOut } : {}),
+    });
+    case 'run_film_check': return api('GET', '/api/film-check');
+    case 'export_timeline': return api('POST', '/api/timeline/export', {
+      ...(args.title ? { title: args.title } : {}),
+    });
+    case 'wait_background_job': return waitBackgroundJob(args);
+    case 'list_timeline_exports': return api('GET', '/api/timeline/exports');
+
+    // --- Change history + undo -------------------------------------------
+    case 'list_change_history': {
+      const query = args.limit !== undefined ? `?limit=${encodeURIComponent(String(args.limit))}` : '';
+      return api('GET', `/api/agent/changes${query}`);
+    }
+    case 'get_change_set': return api('GET', `/api/agent/changes/${encodeURIComponent(requireString(args, 'changeSetId'))}`);
+    case 'undo_change_set': return api('POST', `/api/agent/changes/${encodeURIComponent(requireString(args, 'changeSetId'))}/undo`, {
+      ...(args.dryRun !== undefined ? { dryRun: args.dryRun === true } : {}),
+      ...(args.force !== undefined ? { force: args.force === true } : {}),
+    });
+
+    // --- Impact + remake --------------------------------------------------
+    case 'get_impact_analysis': {
+      const query = new URLSearchParams();
+      if (args.assetId) query.set('assetId', String(args.assetId));
+      if (Array.isArray(args.shotIds) && args.shotIds.length) query.set('shotIds', args.shotIds.map(String).join(','));
+      const suffix = query.toString();
+      return api('GET', `/api/agent/impact${suffix ? `?${suffix}` : ''}`);
+    }
+    case 'preview_change_impact': {
+      if (!args.descriptor || typeof args.descriptor !== 'object') throw new Error('descriptor object is required');
+      return api('POST', '/api/agent/impact/preview', { descriptor: args.descriptor });
+    }
+    case 'remake_shots': {
+      const providerId = typeof args.providerId === 'string' && args.providerId.trim() ? args.providerId.trim() : 'mock';
+      if (providerId !== 'mock' && args.confirmPaid !== true) {
+        throw new Error('confirmPaid=true is required for every paid remake submission');
+      }
+      return api('POST', '/api/agent/remake', {
+        ...(Array.isArray(args.shotIds) ? { shotIds: args.shotIds } : {}),
+        providerId,
+        ...(args.megapixels !== undefined ? { megapixels: args.megapixels } : {}),
+        ...(args.confirmPaid === true ? { confirmPaid: true } : {}),
+      });
+    }
+
+    // --- Production plan --------------------------------------------------
+    case 'get_production_plan': {
+      const query = args.includeCockpit ? '?includeCockpit=1' : '';
+      return api('GET', `/api/agent/plan${query}`);
+    }
+    case 'save_production_plan': return api('POST', '/api/agent/plan', {
+      ...(args.goal !== undefined ? { goal: args.goal } : {}),
+      ...(args.items !== undefined ? { items: args.items } : {}),
+      ...(args.mode ? { mode: args.mode } : {}),
+      ...(args.baseRevision !== undefined ? { baseRevision: args.baseRevision } : {}),
+    });
+    case 'update_production_plan_item': {
+      const { shotId, ...patch } = args;
+      return api('PATCH', `/api/agent/plan/items/${encodeURIComponent(requireString(args, 'shotId'))}`, patch);
+    }
+    case 'approve_production_plan': return api('POST', '/api/agent/plan/approve', {
+      ...(args.status ? { status: args.status } : {}),
+    });
+
+    // --- Cross-project reuse library -------------------------------------
+    case 'search_library':
+    case 'list_library': {
+      const query = new URLSearchParams();
+      const q = name === 'search_library' ? (args.query ?? args.q) : undefined;
+      if (q) query.set('q', String(q));
+      if (args.kind) query.set('kind', String(args.kind));
+      if (args.tag) query.set('tag', String(args.tag));
+      if (args.favorite !== undefined) query.set('favorite', args.favorite ? '1' : '0');
+      if (args.limit !== undefined) query.set('limit', String(args.limit));
+      const suffix = query.toString();
+      return api('GET', `/api/library${suffix ? `?${suffix}` : ''}`);
+    }
+    case 'get_library_item': return api('GET', `/api/library/${encodeURIComponent(requireString(args, 'itemId'))}`);
+    case 'publish_to_library': {
+      if (!args.kind || !args.sourceId) throw new Error('kind and sourceId are required');
+      const body = { ...args };
+      if (args.kind === 'plan' && args.planVersion === undefined && /^\d+$/.test(String(args.sourceId))) {
+        body.planVersion = Number(args.sourceId);
+      }
+      return api('POST', '/api/library/publish', body);
+    }
+    case 'import_library_item': {
+      const itemId = requireString(args, 'itemId');
+      const body = { ...args };
+      delete body.itemId;
+      return api('POST', `/api/library/${encodeURIComponent(itemId)}/import`, body);
+    }
+    case 'update_library_item': {
+      const itemId = requireString(args, 'itemId');
+      const body = { ...args };
+      delete body.itemId;
+      return api('PATCH', `/api/library/${encodeURIComponent(itemId)}`, body);
+    }
+    case 'delete_library_item': return api('DELETE', `/api/library/${encodeURIComponent(requireString(args, 'itemId'))}`);
+
     default: throw new Error(`Unknown tool: ${name}`);
   }
 }
@@ -961,7 +1573,7 @@ async function handle(message) {
           protocolVersion: message.params?.protocolVersion ?? '2025-06-18',
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: 'h3mise', version: '0.1.0' },
-          instructions: 'H3Mise is a local-first director workstation. Inspect the current project and canonical Context Package before writing. Save DirectorPlans and prompts as new immutable versions. Shot Composer is a per-shot 2D stage: read and save it with the composer tools, and export stills or a local preview without submitting a paid render. The preview MP4 does not make a video model follow the p5 camera path. Never claim a render happened from Preflight. Paid render submission requires explicit user authorization and confirmPaid=true on that exact submit_render call. This MCP server cannot accept or reveal API keys, select Takes, delete work, or overwrite existing Takes. RunningHub node detection is not a render and only reaches nodes_detected. Record picture and audio judgments separately. Keep the director in control.',
+          instructions: 'H3Mise is a local-first director workstation. Start every session (and every recovery after interruption) with get_production_cockpit: it returns phase, per-shot state, active jobs, the review queue, blockers and concrete nextActions with ready args; export_production_handoff writes a Markdown resume brief. For large multi-shot MVs use the batch tools instead of per-shot loops: apply_story_plan (beats+shots), bulk_update_shots, bulk_import_media, bulk_create_bindings (asset reuse), prepare_render_batch (prompts+preflight), submit_render_batch, wait_render_jobs (many jobs per bounded call), list_review_queue + select_takes, then quick_build_timeline, run_film_check, export_timeline and wait_background_job. Renders and export jobs are persistent; killing the agent waiter does not cancel server work, and a restarted server recovers jobs — resume from the cockpit, never resubmit an unknown task. Users can inspect/modify everything in the H3Mise UI; re-read the cockpit before batch selection so manual choices are preserved. Save DirectorPlans and prompts as new immutable versions; never overwrite Takes. Paid render submission requires explicit user authorization and confirmPaid=true on that exact submit call (submit_render or submit_render_batch); RunningHub batch submission also requires expectedJobs equal to the exact number about to submit. This MCP server cannot accept or reveal API keys or delete work; Take selection/rejection and local timeline export are exposed for the agent-assisted flow and remain reversible/local. RunningHub node detection is not a render and only reaches nodes_detected. Record picture and audio judgments separately. Keep the director in control.',
         });
         return;
       case 'ping':

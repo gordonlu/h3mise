@@ -1,5 +1,6 @@
 // Local REST transport. Retry only a rejected session, never uncertain submissions.
-export function createApiClient(baseUrl, fetchImpl = fetch) {
+export function createApiClient(baseUrl, fetchImpl = fetch, options = {}) {
+  const defaultHeaders = options.defaultHeaders ?? {};
   let cookie = '';
   let bootstrap = null;
   let modelLabel = typeof process !== 'undefined' && process.env?.H3MISE_AGENT_MODEL?.trim()
@@ -23,6 +24,7 @@ export function createApiClient(baseUrl, fetchImpl = fetch) {
       const response = await fetchImpl(`${baseUrl}${path}`, {
         method,
         headers: {
+          ...defaultHeaders,
           Cookie: sentCookie,
           ...(modelLabel ? { 'X-H3Mise-Agent-Model': modelLabel } : {}),
           ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),

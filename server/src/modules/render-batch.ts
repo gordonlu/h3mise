@@ -15,7 +15,7 @@ import type { ProviderRegistry } from '../providers/registry.js';
 import { jget } from '../db/sqlite.js';
 import { listShots, renderReadiness, updateShot } from './shots.js';
 import { shotAssetRequirements } from './assets.js';
-import { compilePrompt, listPrompts } from './prompt.js';
+import { compilePrompt, listPrompts, scopedReferenceSignature, shotProductionSignature } from './prompt.js';
 import { latestPlan } from './director.js';
 import { runBasicPreflight } from './preflight.js';
 
@@ -47,6 +47,15 @@ function promptIsStale(p: ProjectContext, shotId: string, prompt: ReturnType<typ
   if (prompt.source !== 'deterministic_compiler') return false;
   const currentPlanId = latestPlan(p, shotId)?.id ?? null;
   if (prompt.directorPlanVersionId !== currentPlanId) return true;
+  // Signature-based detection catches duration/aspect/mode/production and
+  // reference-role changes even when no binding row was created afterwards.
+  const shot = listShots(p).find((candidate) => candidate.id === shotId);
+  if (shot) {
+    const mode = (shot.h3Mode ?? prompt.h3Mode ?? 't2va') as H3Mode;
+    if (prompt.referenceSignature && prompt.referenceSignature !== scopedReferenceSignature(p, shotId, mode)) return true;
+    if (prompt.productionSignature && prompt.productionSignature !== shotProductionSignature(shot)) return true;
+  }
+  // Timestamp fallback for legacy prompt versions without stored signatures.
   const newerBinding = p.db.get<{ n: number }>(
     'SELECT COUNT(*) AS n FROM reference_bindings WHERE shot_id = ? AND created_at > ?',
     [shotId, prompt.createdAt],
@@ -76,6 +85,16 @@ export async function planRenderBatch(
     const newestBindingAt = p.db.get<{ created_at: string }>('SELECT created_at FROM reference_bindings WHERE shot_id = ? ORDER BY created_at DESC LIMIT 1', [shot.id])?.created_at ?? null;
     const selectedFresh = Boolean(selected && (!newestBindingAt || selected.created_at >= newestBindingAt));
     const candidatesFresh = candidateCount > 0 && (!newestBindingAt || (candidates?.newest ?? '') >= newestBindingAt);
+    // A selected Take only stays "done" while the Prompt/production inputs and
+    // its duration still match. Mid-production edits must fall through to
+    // recompile/remake instead of being hidden behind a stale selection.
+    const promptStale = prompt ? promptIsStale(p, shot.id, prompt) : false;
+    const selectedDuration = selected
+      ? p.db.get<{ duration: number }>('SELECT duration FROM takes WHERE id = ?', [selected.id])?.duration ?? null
+      : null;
+    const selectedDurationMismatch = selectedDuration !== null
+      && Math.abs(selectedDuration - shot.durationSeconds) > 0.35;
+    const selectedStillValid = selectedFresh && !promptStale && !selectedDurationMismatch;
 
     let stage: RenderBatchShotStage;
     let reason: string;
@@ -85,7 +104,7 @@ export async function planRenderBatch(
     } else if (!dependency.ready) {
       stage = dependency.effectiveMode === 'previous_take' ? 'waiting_dependency' : 'needs_assets';
       reason = dependency.reason;
-    } else if (selectedFresh) {
+    } else if (selectedStillValid) {
       stage = 'done'; reason = '已有与当前输入一致的 Selected Take';
     } else if (candidatesFresh) {
       stage = 'needs_selection'; reason = `已有 ${candidateCount} 个候选 Take，请先选片或拒绝后再重新生成`;
@@ -129,13 +148,17 @@ export async function planRenderBatch(
 export async function prepareRenderBatch(
   p: ProjectContext,
   registry: ProviderRegistry,
-  input: { providerId: string; megapixels?: number },
+  input: { providerId: string; megapixels?: number; shotIds?: string[]; force?: boolean },
 ): Promise<RenderBatchPrepareResult> {
   const before = await planRenderBatch(p, registry, input);
+  const scope = input.shotIds?.length ? new Set(input.shotIds.map(String)) : null;
+  // An explicit scoped call (the remake endpoint) forces compile/preflight
+  // processing even when the batch stage would currently look "done".
+  const forced = input.force === true || scope !== null;
   const prepared: RenderBatchPrepareResult['prepared'] = [];
   const skipped: RenderBatchPrepareResult['skipped'] = [];
-  for (const item of before.shots) {
-    if (!['needs_prompt', 'needs_preflight', 'blocked'].includes(item.stage)) {
+  for (const item of before.shots.filter((candidate) => !scope || scope.has(candidate.shotId))) {
+    if (!forced && !['needs_prompt', 'needs_preflight', 'blocked'].includes(item.stage)) {
       if (item.stage !== 'ready') skipped.push({ shotId: item.shotId, reason: item.reason });
       continue;
     }

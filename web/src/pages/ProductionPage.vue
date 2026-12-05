@@ -4,6 +4,7 @@ import type { AutoProducePlan, AutoProduceRun, ProductionIssueCategory, Producti
 import { get, post, subscribeEvents } from '../api/client';
 import { t } from '../stores/locale';
 import { usePaidAction } from '../composables/usePaidAction';
+import AgentWorkbench from '../components/AgentWorkbench.vue';
 
 const overview = ref<ProductionOverview | null>(null);
 const loading = ref(true);
@@ -178,6 +179,8 @@ onUnmounted(() => stopEvents?.());
         <article><span>{{ t('workflow.production.taskStatus') }}</span><strong>{{ overview.summary.activeRenderCount }} {{ t('workflow.production.active') }} · {{ overview.summary.failedJobCount }} {{ t('workflow.production.failed') }}</strong><small>{{ t('workflow.production.valueShotsRemaining', { v0: overview.summary.remainingShotCount }) }}</small></article>
         <article><span>{{ t('workflow.production.spent') }}</span><strong>{{ overview.summary.spentCny > 0 || !overview.summary.spentPoints ? `¥${overview.summary.spentCny.toFixed(2)}` : `${overview.summary.spentPoints} pts` }}</strong><small>{{ [overview.summary.spentCny > 0 && overview.summary.spentPoints ? `${overview.summary.spentPoints} pts` : '', overview.summary.spentCoins ? `${overview.summary.spentCoins} coins` : '', t('workflow.production.providerReported')].filter(Boolean).join(' · ') }}</small></article>
       </section>
+
+      <AgentWorkbench @changed="load(true)" />
 
       <section class="next-section">
         <div class="section-title">

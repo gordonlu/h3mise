@@ -32,7 +32,10 @@ export type IdKind =
   | 'note'
   | 'audio_line'
   | 'audio_segment'
-  | 'quality';
+  | 'quality'
+  | 'chg'
+  | 'plan'
+  | 'lib';
 
 export function nextId(db: Db, kind: IdKind): string {
   const row = db.get<{ value: string }>('SELECT value FROM kv WHERE key = ?', [`counter:${kind}`]);

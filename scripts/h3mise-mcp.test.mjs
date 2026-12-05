@@ -63,6 +63,25 @@ test('MCP exposes agent inference and compact render tracking without paid calls
         res.end(JSON.stringify({ id: 'job-2', status: 'LOCAL_QUEUED' })); return;
       }
       if (req.url.endsWith('/review-evidence')) { res.end('{"takeId":"take-1","technical":{"decode":"passed"}}'); return; }
+      // Agent cockpit + batch MV surface.
+      if (req.url.startsWith('/api/agent/cockpit')) { res.end(JSON.stringify({ schema: 'agent-cockpit/v1', phase: 'rendering', progress: {}, shots: [], activeJobs: [], reviewQueue: [], nextActions: [], recovery: {} })); return; }
+      if (req.url === '/api/agent/handoff' && req.method === 'POST') { res.end(JSON.stringify({ relPath: 'handoff/RESUME.md', markdown: '# resume 下一步' })); return; }
+      if (req.url === '/api/story/beats/apply-proposal' && req.method === 'POST') { res.end(JSON.stringify({ shotsCreated: 60, beats: [] })); return; }
+      if (req.url === '/api/shots/bulk-update' && req.method === 'POST') { res.end(JSON.stringify({ updatedCount: 60, skipped: [] })); return; }
+      if (req.url === '/api/assets/bindings/bulk' && req.method === 'POST') { res.end(JSON.stringify({ createdCount: 60, skipped: [] })); return; }
+      if (req.url === '/api/assets/media/import-paths' && req.method === 'POST') { res.end(JSON.stringify({ importedCount: 6, imported: [] })); return; }
+      if (req.url.startsWith('/api/render/batch/plan') && req.method === 'GET') { res.end(JSON.stringify({ counts: { ready: 60 }, shots: [] })); return; }
+      if (req.url === '/api/render/batch/prepare' && req.method === 'POST') { res.end(JSON.stringify({ prepared: Array.from({ length: 60 }, (_, i) => ({ shotId: `shot-${i + 1}`, promptVersionId: `p-${i + 1}` })), skipped: [], plan: { counts: { ready: 60 } } })); return; }
+      if (req.url === '/api/render/batch/submit' && req.method === 'POST') { res.end(JSON.stringify({ submittedCount: 60, submitted: [{ shotId: 'shot-1', jobId: 'job-b1', status: 'LOCAL_QUEUED' }], skipped: [] })); return; }
+      if (req.url === '/api/takes/batch-select' && req.method === 'POST') { res.end(JSON.stringify({ selectedCount: 60, selected: [] })); return; }
+      if (/^\/api\/takes\/[^/]+\/select$/.test(req.url) && req.method === 'POST') { res.end(JSON.stringify({ id: 'take-1', status: 'selected' })); return; }
+      if (/^\/api\/takes\/[^/]+\/reject$/.test(req.url) && req.method === 'POST') { res.end(JSON.stringify({ id: 'take-1', status: 'rejected' })); return; }
+      if (req.url === '/api/timeline/quick-build' && req.method === 'POST') { res.end(JSON.stringify({ added: 60, clips: [] })); return; }
+      if (req.url === '/api/timeline' && req.method === 'GET') { res.end(JSON.stringify({ clips: [] })); return; }
+      if (req.url === '/api/film-check' && req.method === 'GET') { res.end(JSON.stringify({ canExport: true })); return; }
+      if (req.url === '/api/timeline/export' && req.method === 'POST') { res.end(JSON.stringify({ jobId: 'export-1', status: 'running' })); return; }
+      if (req.url.startsWith('/api/jobs/export-1')) { res.end(JSON.stringify({ id: 'export-1', status: 'done', result: { relPath: 'exports/x.mp4' } })); return; }
+      if (req.url === '/api/timeline/exports' && req.method === 'GET') { res.end('[]'); return; }
       if (req.url.includes('/prepare')) { res.end('{"requestId":"aireq-1","inference":{"system":"your model"}}'); return; }
       if (req.url.includes('/apply')) { res.end('{"status":"applied","result":{"saved":{"promptVersionId":"prompt-1"}}}'); return; }
       if (req.url === '/api/ai/requests/aireq-1') { res.end('{"id":"aireq-1","status":"applied"}'); return; }
@@ -87,8 +106,11 @@ test('MCP exposes agent inference and compact render tracking without paid calls
   const call = (name, args) => rpc('tools/call', { name, arguments: args });
   try {
     const listed = await rpc('tools/list');
-    for (const name of ['prepare_take_review', 'inspect_render_jobs', 'wait_render_job', 'get_auto_produce_plan', 'start_auto_produce', 'wait_auto_produce', 'prepare_ai_action', 'apply_ai_result', 'agent_session', 'inspect_ai_requests', 'create_shot', 'ensure_service', 'get_provider_profile', 'upsert_workflow', 'verify_workflow', 'set_active_workflow', 'preview_workflow_payload'])
-      assert.ok(listed.tools.some(tool => tool.name === name));
+    for (const name of ['prepare_take_review', 'inspect_render_jobs', 'wait_render_job', 'get_auto_produce_plan', 'start_auto_produce', 'wait_auto_produce', 'prepare_ai_action', 'apply_ai_result', 'agent_session', 'inspect_ai_requests', 'create_shot', 'ensure_service', 'get_provider_profile', 'upsert_workflow', 'verify_workflow', 'set_active_workflow', 'preview_workflow_payload',
+      'get_production_cockpit', 'export_production_handoff', 'apply_story_plan', 'bulk_create_shots', 'bulk_update_shots', 'bulk_import_media', 'bulk_create_bindings', 'get_render_batch_plan', 'prepare_render_batch', 'submit_render_batch', 'wait_render_jobs', 'list_review_queue', 'select_take', 'reject_take', 'select_takes', 'get_timeline', 'quick_build_timeline', 'add_timeline_clip', 'run_film_check', 'export_timeline', 'wait_background_job', 'list_timeline_exports',
+      'list_change_history', 'get_change_set', 'undo_change_set', 'get_impact_analysis', 'preview_change_impact', 'remake_shots', 'get_production_plan', 'save_production_plan', 'update_production_plan_item', 'approve_production_plan',
+      'search_library', 'list_library', 'get_library_item', 'publish_to_library', 'import_library_item', 'update_library_item', 'delete_library_item'])
+      assert.ok(listed.tools.some(tool => tool.name === name), `missing tool ${name}`);
     const updateShotTool = listed.tools.find(tool => tool.name === 'update_shot');
     assert.ok(updateShotTool.inputSchema.properties.dependsOnShotId);
     assert.ok(updateShotTool.inputSchema.properties.h3Mode.enum.includes('faceswap'));
@@ -151,6 +173,127 @@ test('MCP exposes agent inference and compact render tracking without paid calls
     assert.ok(!confirmedRes.isError);
     const renderPost = bodies.find(entry => entry.method === 'POST' && entry.url === '/api/render');
     assert.equal(renderPost?.body?.confirmed, true);
+
+    // --- Agent cockpit + batch MV surface ---------------------------------
+    const cockpit = JSON.parse((await call('get_production_cockpit', { sections: 'shots,nextActions' })).content[0].text);
+    assert.equal(cockpit.schema, 'agent-cockpit/v1');
+    assert.ok(paths.some((p) => p.startsWith('GET /api/agent/cockpit?sections=shots')));
+    const handoff = JSON.parse((await call('export_production_handoff', {})).content[0].text);
+    assert.equal(handoff.relPath, 'handoff/RESUME.md');
+    assert.ok(paths.includes('POST /api/agent/handoff'));
+
+    const plan = JSON.parse((await call('apply_story_plan', { beats: [{ title: 'b1' }], createMissingShots: true })).content[0].text);
+    assert.equal(plan.shotsCreated, 60);
+    const applyBody = bodies.find((b) => b.method === 'POST' && b.url === '/api/story/beats/apply-proposal');
+    assert.equal(applyBody.body.createMissingShots, true);
+
+    await call('bulk_update_shots', { ids: ['s1'], patch: { h3Mode: 'i2va' } });
+    assert.ok(paths.includes('POST /api/shots/bulk-update'));
+    await call('bulk_import_media', { paths: ['/tmp/a.png', '/tmp/b.png'] });
+    const importBody = bodies.find((b) => b.method === 'POST' && b.url === '/api/assets/media/import-paths');
+    assert.deepEqual(importBody.body.paths, ['/tmp/a.png', '/tmp/b.png']);
+
+    await call('bulk_create_bindings', { assetId: 'media-1', shotIds: ['s1', 's2'], roles: ['first_frame'], framePolicy: 'reference_only' });
+    const bindingBody = bodies.find((b) => b.method === 'POST' && b.url === '/api/assets/bindings/bulk');
+    assert.equal(bindingBody.body.assetId, 'media-1');
+    assert.deepEqual(bindingBody.body.shotIds, ['s1', 's2']);
+    assert.equal(bindingBody.body.framePolicy, 'reference_only');
+
+    await call('get_render_batch_plan', { providerId: 'mock' });
+    assert.ok(paths.some((p) => p.startsWith('GET /api/render/batch/plan')));
+    const prepared = JSON.parse((await call('prepare_render_batch', { providerId: 'mock' })).content[0].text);
+    assert.equal(prepared.prepared.length, 60);
+
+    const beforeBatchPaid = paths.length;
+    assert.equal((await call('submit_render_batch', { providerId: 'runninghub' })).isError, true);
+    assert.equal((await call('submit_render_batch', { providerId: 'runninghub', confirmPaid: true })).isError, true);
+    assert.equal(paths.length, beforeBatchPaid, 'unconfirmed/incomplete paid batch never reaches HTTP');
+    const paidBatch = await call('submit_render_batch', { providerId: 'runninghub', confirmPaid: true, expectedJobs: 1, shotIds: ['shot-1'] });
+    assert.ok(!paidBatch.isError);
+    const paidBatchBody = bodies.filter((b) => b.method === 'POST' && b.url === '/api/render/batch/submit').at(-1);
+    assert.equal(paidBatchBody.body.expectedJobs, 1);
+    assert.equal(paidBatchBody.body.confirmed, true);
+    const batchSubmitted = JSON.parse((await call('submit_render_batch', { providerId: 'mock' })).content[0].text);
+    assert.equal(batchSubmitted.submittedCount, 60);
+    const batchSubmitBody = bodies.filter((b) => b.method === 'POST' && b.url === '/api/render/batch/submit').at(-1);
+    assert.equal(batchSubmitBody.body.confirmed, undefined);
+
+    const batchWaited = JSON.parse((await call('wait_render_jobs', { jobIds: ['job-1', 'job-2'], projectId: 'proj-1', timeoutSeconds: 1 })).content[0].text);
+    assert.equal(batchWaited.terminal, true);
+    const batchWaitBody = bodies.find((b) => b.method === 'POST' && b.url === '/api/render/batch/wait');
+    assert.deepEqual(batchWaitBody.body.jobIds, ['job-1', 'job-2']);
+
+    await call('list_review_queue', {});
+    assert.ok(paths.some((p) => p.startsWith('GET /api/agent/cockpit?sections=reviewQueue')));
+    await call('select_take', { takeId: 'take-1' });
+    assert.ok(paths.includes('POST /api/takes/take-1/select'));
+    await call('reject_take', { takeId: 'take-1' });
+    assert.ok(paths.includes('POST /api/takes/take-1/reject'));
+    await call('select_takes', { selections: [{ takeId: 'take-1' }, { takeId: 'take-2' }] });
+    const selectBody = bodies.find((b) => b.method === 'POST' && b.url === '/api/takes/batch-select');
+    assert.equal(selectBody.body.selections.length, 2);
+
+    const timeline = JSON.parse((await call('get_timeline', {})).content[0].text);
+    assert.deepEqual(timeline.clips, []);
+    const built = JSON.parse((await call('quick_build_timeline', {})).content[0].text);
+    assert.equal(built.added, 60);
+    await call('add_timeline_clip', { shotId: 's1', takeId: 't1' });
+    assert.ok(paths.includes('POST /api/timeline/clips'));
+    const film = JSON.parse((await call('run_film_check', {})).content[0].text);
+    assert.equal(film.canExport, true);
+    const exportStarted = JSON.parse((await call('export_timeline', { title: 'MV' })).content[0].text);
+    assert.equal(exportStarted.jobId, 'export-1');
+    const exportWaited = JSON.parse((await call('wait_background_job', { jobId: 'export-1', timeoutSeconds: 1 })).content[0].text);
+    assert.equal(exportWaited.terminal, true);
+    assert.equal(exportWaited.exportRelPath, 'exports/x.mp4');
+    const exportsList = JSON.parse((await call('list_timeline_exports', {})).content[0].text);
+    assert.deepEqual(exportsList, []);
+
+    // --- Round-2: history/undo, impact/remake, production plan ----------
+    await call('get_production_plan', {});
+    assert.ok(paths.includes('GET /api/agent/plan'));
+    await call('save_production_plan', { items: [{ shotId: 's1' }], mode: 'merge', baseRevision: 3 });
+    const planPost = bodies.find((b) => b.method === 'POST' && b.url === '/api/agent/plan');
+    assert.equal(planPost.body.baseRevision, 3);
+    await call('update_production_plan_item', { shotId: 's1', plannedDurationSeconds: 4, locked: true });
+    assert.ok(paths.some((p) => p.startsWith('PATCH /api/agent/plan/items/s1')));
+    await call('approve_production_plan', { status: 'approved' });
+    assert.ok(paths.includes('POST /api/agent/plan/approve'));
+    await call('get_impact_analysis', { assetId: 'media-1' });
+    assert.ok(paths.some((p) => p.startsWith('GET /api/agent/impact?assetId=media-1')));
+    await call('preview_change_impact', { descriptor: { type: 'asset', assetId: 'media-1' } });
+    assert.ok(paths.includes('POST /api/agent/impact/preview'));
+    await call('remake_shots', { shotIds: ['s1'], providerId: 'mock' });
+    assert.ok(paths.includes('POST /api/agent/remake'));
+    await call('list_change_history', { limit: 50 });
+    assert.ok(paths.some((p) => p.startsWith('GET /api/agent/changes?limit=50')));
+    await call('get_change_set', { changeSetId: 'chg-001' });
+    assert.ok(paths.includes('GET /api/agent/changes/chg-001'));
+    await call('undo_change_set', { changeSetId: 'chg-001', dryRun: true });
+    const undoBody = bodies.find((b) => b.method === 'POST' && b.url === '/api/agent/changes/chg-001/undo');
+    assert.equal(undoBody.body.dryRun, true);
+    const beforePaidRemake = paths.length;
+    assert.equal((await call('remake_shots', { providerId: 'runninghub' })).isError, true);
+    assert.equal(paths.length, beforePaidRemake, 'unconfirmed paid remake never reaches HTTP');
+
+    // --- Cross-project library tools -------------------------------------
+    await call('search_library', { query: 'Lin', kind: 'character' });
+    assert.ok(paths.some((p) => p.startsWith('GET /api/library?') && p.includes('q=Lin') && p.includes('kind=character')));
+    await call('list_library', { kind: 'plan' });
+    assert.ok(paths.some((p) => p === 'GET /api/library?kind=plan'));
+    await call('get_library_item', { itemId: 'lib-001' });
+    assert.ok(paths.includes('GET /api/library/lib-001'));
+    await call('publish_to_library', { kind: 'prompt', sourceId: 'prompt-001', tags: ['x'] });
+    const publishBody = bodies.find((b) => b.method === 'POST' && b.url === '/api/library/publish');
+    assert.equal(publishBody.body.kind, 'prompt');
+    await call('import_library_item', { itemId: 'lib-002', shotId: 'shot-001', roles: ['first_frame'] });
+    const libImportBody = bodies.find((b) => b.method === 'POST' && b.url === '/api/library/lib-002/import');
+    assert.equal(libImportBody.body.shotId, 'shot-001');
+    assert.deepEqual(libImportBody.body.roles, ['first_frame']);
+    await call('update_library_item', { itemId: 'lib-003', favorite: true, tags: ['a'] });
+    assert.ok(paths.includes('PATCH /api/library/lib-003'));
+    await call('delete_library_item', { itemId: 'lib-004' });
+    assert.ok(paths.includes('DELETE /api/library/lib-004'));
   } finally {
     lines.close(); child.kill(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve));
   }

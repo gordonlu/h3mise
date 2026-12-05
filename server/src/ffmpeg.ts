@@ -1,9 +1,26 @@
 // Local FFmpeg service — PRD §34. All video operations stay on the local
 // machine via child_process.spawn; no bundling, no remote transcode.
 
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { access, mkdir, readdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+
+// ffmpeg 5.1 renamed the vsync selector to `-fps_mode`; older 4.x builds (e.g.
+// the sandbox's 4.4.2) only accept `-vsync`. Detect once and reuse the right
+// flag so VFR/frame-skip exports work on both.
+let cachedFpsModeArgs: string[] | null = null;
+function fpsModeArgs(): string[] {
+  if (!cachedFpsModeArgs) {
+    let flag = '-fps_mode';
+    try {
+      const version = execFileSync('ffmpeg', ['-version'], { encoding: 'utf8', timeout: 4000 });
+      const major = Number(version.match(/ffmpeg version (\d+)/)?.[1] ?? '5');
+      if (Number.isInteger(major) && major < 5) flag = '-vsync';
+    } catch { /* keep the modern default if probing is unavailable */ }
+    cachedFpsModeArgs = [flag, 'vfr'];
+  }
+  return cachedFpsModeArgs;
+}
 
 export interface FfprobeInfo {
   fps?: number | null;
@@ -554,7 +571,7 @@ export class Ffmpeg {
     const videoFilters = (options?.videoFilters ?? []).map((filter) => filter.trim()).filter(Boolean);
     if (videoFilters.length) args.push('-vf', videoFilters.join(','));
     args.push('-c:v', 'libx264', '-preset', 'fast', '-crf', '18');
-    if (options?.variableFrameRate) args.push('-fps_mode', 'vfr');
+    if (options?.variableFrameRate) args.push(...fpsModeArgs());
     if (keepSourceAudio && sourceHasAudio) {
       // Keep the ORIGINAL audio: default stream selection picks 0:a.
       args.push('-c:a', 'aac');
@@ -603,7 +620,7 @@ export class Ffmpeg {
       filter += clips.map((_, i) => `[v${i}][a${i}]`).join('') + `concat=n=${clips.length}:v=1:a=1[vout][aout]`;
       await run(
         'ffmpeg',
-        ['-y', ...inputs, '-filter_complex', filter, '-map', '[vout]', '-map', '[aout]', '-c:v', 'libx264', '-preset', 'fast', '-crf', '18', '-c:a', 'aac', ...(options?.variableFrameRate ? ['-fps_mode', 'vfr'] : []), '-movflags', '+faststart', outPath],
+        ['-y', ...inputs, '-filter_complex', filter, '-map', '[vout]', '-map', '[aout]', '-c:v', 'libx264', '-preset', 'fast', '-crf', '18', '-c:a', 'aac', ...(options?.variableFrameRate ? fpsModeArgs() : []), '-movflags', '+faststart', outPath],
         outPath,
       );
       return;
@@ -661,7 +678,7 @@ export class Ffmpeg {
     }
     await run(
       'ffmpeg',
-      ['-y', ...inputs, '-filter_complex', filter.replace(/;+$/, ''), '-map', `[${prevV}]`, '-map', `[${prevA}]`, '-c:v', 'libx264', '-preset', 'fast', '-crf', '18', '-c:a', 'aac', ...(options?.variableFrameRate ? ['-fps_mode', 'vfr'] : []), '-movflags', '+faststart', outPath],
+      ['-y', ...inputs, '-filter_complex', filter.replace(/;+$/, ''), '-map', `[${prevV}]`, '-map', `[${prevA}]`, '-c:v', 'libx264', '-preset', 'fast', '-crf', '18', '-c:a', 'aac', ...(options?.variableFrameRate ? fpsModeArgs() : []), '-movflags', '+faststart', outPath],
       outPath,
     );
   }

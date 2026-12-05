@@ -55,6 +55,7 @@ const ICONS: Record<string, string[]> = {
   board: ['M4 5h16v14H4z', 'M4 9h16'],
   film: ['M3 6h18v12H3z', 'M7 6v12', 'M17 6v12'],
   studio: ['M4 6a2 2 0 0 1 2-2h4v16H6a2 2 0 0 1-2-2z', 'M10 4h8a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-8z', 'M13 9h4', 'M13 13h4'],
+  library: ['M4 4h13a2 2 0 0 1 2 2v14H6a2 2 0 0 1-2-2z', 'M4 18a2 2 0 0 1 2-2h13', 'M8 8h7', 'M8 11h5'],
 };
 
 interface NavItem {
@@ -88,6 +89,7 @@ const sections = computed(() => [
     label: t('nav.workspace'),
     items: [
       { to: '/studio', label: t('studio.title'), icon: 'studio', beta: true },
+      { to: '/library', label: t('nav.sharedLibrary'), icon: 'library' },
     ] as NavItem[],
   },
   {

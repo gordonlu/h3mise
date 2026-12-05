@@ -339,13 +339,37 @@ export class ProjectStore {
     } catch {
       return found;
     }
+    const knownRows = this.registry.all<{ id: string; dir_path: string }>('SELECT id, dir_path FROM projects');
     for (const name of entries) {
       const dirPath = join(this.projectsDir, name);
       const config = await this.readConfig(dirPath);
       const existing = this.registry.get<{ id: string }>('SELECT id FROM projects WHERE dir_path = ?', [dirPath]);
       if (existing) continue;
-      const id = 'proj-' + randomBytes(4).toString('hex');
+
       const now = new Date().toISOString();
+      // A moved, restored or copied H3MISE_HOME keeps the project folder name,
+      // whose trailing token is the stable id suffix (<slug>-<8hex>.h3studio).
+      // Relocate the stale absolute dir_path instead of registering the same
+      // project a second time under a new random id.
+      const escapedSuffix = PROJECT_SUFFIX.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const suffixMatch = name.match(new RegExp(`-([0-9a-f]{8})${escapedSuffix}$`, 'i'));
+      let relocatedId: string | null = suffixMatch ? `proj-${suffixMatch[1]!.toLowerCase()}` : null;
+      if (relocatedId && !this.registry.get<{ id: string }>('SELECT id FROM projects WHERE id = ?', [relocatedId])) {
+        relocatedId = null;
+      }
+      if (!relocatedId) {
+        // Fallback for renamed folders: match by unique folder basename.
+        const byBase = knownRows.find((row) => row.dir_path.replace(/\\/g, '/').split('/').pop() === name);
+        if (byBase) relocatedId = byBase.id;
+      }
+      if (relocatedId) {
+        this.registry.run('UPDATE projects SET dir_path = ?, updated_at = ? WHERE id = ?', [dirPath, now, relocatedId]);
+        const relocated = await this.get(relocatedId);
+        if (relocated) found.push(relocated);
+        continue;
+      }
+
+      const id = 'proj-' + randomBytes(4).toString('hex');
       const meta: ProjectMeta = { id, title: config.title || name, format: config.format, dirPath, createdAt: now, updatedAt: now };
       this.registry.run('INSERT INTO projects (id, title, format, dir_path, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)', [
         id,

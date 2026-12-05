@@ -2,7 +2,24 @@
 
 [English](agent-mcp.md) · [日本語](agent-mcp.ja.md)
 
-H3Mise 提供无额外依赖的本地 MCP stdio 桥接，Codex 及其他 MCP Agent 可以读取项目、处理 DirectorPlan、编译 Prompt、运行 Preflight 和管理渲染任务。真实付费渲染必须获得用户授权，并在该次 `submit_render` 调用中显式设置 `confirmPaid: true`；Mock 不需要付费确认。桥接不接受或返回 API Key，也不开放 Take 选择、项目删除等操作。
+H3Mise 提供无额外依赖的本地 MCP stdio 桥接，Codex 及其他 MCP Agent 可以读取项目、处理 DirectorPlan、编译 Prompt、运行 Preflight 和管理渲染任务。真实付费渲染必须获得用户授权，并在该次 `submit_render` / `submit_render_batch` 调用中显式设置 `confirmPaid: true`；Mock 不需要付费确认。桥接不接受或返回 API Key，也不开放 Take 删除、项目删除等破坏性操作；Take 选择/拒绝与本地时间线导出已作为可逆的 Agent 辅助操作开放（与 UI 走同一套 REST 逻辑）。
+
+## 大型多镜头项目：Cockpit + 批量工具（推荐）
+
+面对 60+ 镜头的 MV，不要逐镜头循环旧的细粒度工具。新增的 Cockpit 与批量层把整支 MV 的 Agent 调用从数百次压缩到数十次，并专门解决状态理解、中断恢复、长等待与人机协作：
+
+1. 新会话或中断恢复后**首先**调用 `get_production_cockpit`：一次返回阶段、阶段计数、每镜头的 prompt/preflight/job/take/timeline ID、活动任务（含 providerTaskId）、待审队列（海报/视频 URL）、活动 auto-produce run、阻塞项，以及参数已填好的 `nextActions`。`export_production_handoff` 会把同源简报写成项目内 `handoff/RESUME.md`。
+2. 规划一次完成：`apply_story_plan` 提交完整 Beat 表并 `createMissingShots: true` 同时物化镜头（或 `bulk_create_shots`）。
+3. 素材：`bulk_import_media` 批量导入；`bulk_create_bindings` 用 `{assetId, shotIds[], roles[]}` 把同一角色/场景/首帧素材复用到多镜头，或用 `items[]` 显式批量绑定；`bulk_update_shots` 批量设置模式/时长/画幅。
+4. `prepare_render_batch` 一次补齐缺失/过期 Prompt 并跑完所有就绪镜头的 Preflight；`get_render_batch_plan` 只读查看分类。
+5. `submit_render_batch` 默认提交所有 `ready` 镜头，也可用 `shotIds` / `shots[]` 指定波次；活动任务、候选 Take、阻塞镜头会被跳过并给出原因，重复提交活动波次不会产生重复任务。RunningHub 付费批量提交还必须传 `confirmPaid: true` 与 `expectedJobs`，且 `expectedJobs` 等于本次准确要提交的镜头数；不一致会在提交第一个任务前被拒绝，不会产生任何付费任务。
+6. `wait_render_jobs` 一次有界等待**多个** job（`settle:"all"` 默认；`"any"` 可在最早成片完成时先审片），超时后用相同 jobIds 继续。
+7. 审片检查点：`list_review_queue`（必要时配合 `prepare_take_review` 与海报/视频 URL）。用户可随时在 UI 中选择/拒绝；批量选择前重新读取 Cockpit，避免覆盖人工决定。`select_takes` 一次提交 `{selections:[{takeId}]}`，也可使用单个 `select_take` / `reject_take`。
+8. `quick_build_timeline` 按镜头顺序补齐所有已选 Take 且不覆盖已有剪辑；随后 `run_film_check`、`export_timeline`、`wait_background_job`（或 `inspect_jobs`），最后 `list_timeline_exports`。
+
+**中断恢复**：渲染任务、Take、选择与时间线均持久化；服务重启会恢复队列（已有 providerTaskId 的任务继续轮询，未跨过提交边界的排队行重新入队，提交中断的任务标记失败并可重新提交）。杀死 Agent 等待进程不会取消服务端渲染。恢复时新开 MCP 会话调用 `get_production_cockpit`，按 `recovery.activeJobIds` 与 `nextActions` 继续，不要凭记忆中的 jobId 重复提交。
+
+可复现的 60 镜头 / 约 180 秒 Mock MV 端到端脚本（含改进前基线、改进后批量流程、kill/重启恢复腿）：`node scripts/reliability/mv-agent-e2e.mjs --mode all`，实测数据见 [MV Agent E2E 报告](agent-mv-e2e-report.md)。
 
 ## 启动与连接
 
@@ -76,6 +93,41 @@ GET /api/render/:id/wait?projectId=...&timeoutSeconds=25
 ## 主要工具
 
 - 项目与镜头：`list_projects`、`create_project`、`open_project`、`list_shots`、`create_shot`、`inspect_shot`。
+- Cockpit/恢复：`get_production_cockpit`、`export_production_handoff`。
+- 批量规划/素材/配置：`apply_story_plan`、`bulk_create_shots`、`bulk_update_shots`、`bulk_import_media`、`bulk_create_bindings`。
+- 批量制作：`get_render_batch_plan`、`prepare_render_batch`、`submit_render_batch`、`wait_render_jobs`。
+- 审片/选择：`list_review_queue`、`select_take`、`select_takes`、`reject_take`。
+- 时间线/导出：`get_timeline`、`quick_build_timeline`、`add_timeline_clip`、`run_film_check`、`export_timeline`、`wait_background_job`、`list_timeline_exports`。
+- 变更历史/撤销：`list_change_history`、`get_change_set`、`undo_change_set`。
+- 影响分析/局部重做：`get_impact_analysis`、`preview_change_impact`、`remake_shots`。
+- 制作计划：`get_production_plan`、`save_production_plan`、`update_production_plan_item`、`approve_production_plan`。
+- 跨项目复用库：`search_library`、`list_library`、`get_library_item`、`publish_to_library`、`import_library_item`、`update_library_item`、`delete_library_item`。
+
+## 跨项目素材与制作经验复用库
+
+全局库使用 home 级 registry 数据库的 `library_entries`（v4 迁移），二进制复制到 `<home>/library/files`，独立于各项目数据库：
+
+- `publish_to_library` 把**当前项目**的来源显式发布到全局库：`media`（媒体 id）、`character`/`scene`/`prop`/`vehicle`/`creature`（实体 id，含主图与角色状态）、`costume`（角色状态 id）、`prompt`（PromptVersion id）、`plan`（最新或指定版本的制作计划，含 Beats、镜头设置与 Prompt 草稿）。相同 `类型+来源项目+来源 id` 自动去重。
+- `search_library` / `list_library` / `get_library_item` 支持全文、类型、标签、收藏检索。
+- `import_library_item` 把条目**复制**进当前项目并生成全新独立 ID：媒体/实体/造型会再次复制文件；`prompt` 需指定目标 `shotId` 并生成不可变 PromptVersion；`plan` 会实例化新的 Beat/Shot/设置/Prompt（默认 append 非破坏追加，`mode:"replace"` 才重构），并保存一份可编辑制作计划；可选 `bindShotId`+`roles` 直接绑定素材。不存在跨项目实时引用，任何一侧后续修改/删除都不会传导。
+- `update_library_item` 管理名称/描述/标签/收藏；`delete_library_item` 删除全局条目及其复制文件，但各项目已导入的副本保留。
+
+Web 端在侧边栏新增 **素材复用库**（路由 `/library`）：检索筛选卡片、从当前项目发布的面板（发布会先弹出确认）、带导入目标的详情抽屉。导入成功后会关闭抽屉、回到页首并显示可见的成功提示；缩略图通过路径安全解析，Windows 反斜杠路径不会再返回 403。面向用户的操作说明、隔离模型与移动/恢复 Home 的兼容性见 [`reuse-library-guide.md`](reuse-library-guide.md)。多项目 API E2E：`node scripts/reliability/library-e2e.mjs`；真实浏览器 E2E：`node scripts/reliability/browser-library-e2e.mjs`。
+
+## 变更记录、安全撤销、影响分析与制作计划
+
+所有 Agent/批量与 UI 变更都会写入只追加的 **ChangeSet 变更集**（v29 迁移，`change_sets` 表），逐项保存实体变更前后快照与来源（MCP/模型头识别为 `agent`，网页操作为 `user`）。`list_change_history` / `get_change_set` 可查看一次批量操作具体改了什么；`undo_change_set` 执行**安全逆向恢复**：
+
+- 镜头字段、素材绑定、Take 选择、时间线片段按快照恢复，并带乐观冲突检测（操作后又被修改的条目默认跳过，`force:true` 才覆盖）；
+- 已产生 Take 或渲染任务的新建镜头/Beat **不会被删除**，保留生成成果；
+- 渲染提交与导出属于调用类记录，撤销只标记为 `preserved`——不取消远端任务、不删除 Take/视频、也不重复提交付费任务；
+- 撤销本身也入日志，且幂等。
+
+`get_impact_analysis` 基于 Prompt 参考/制作双签名、绑定时间、Take/Prompt 版本、时长与时间线片段，把每个镜头分类为 `in_flight / regenerate / recheck / review / up_to_date / ready / not_started`，给出原因与 `remakeShotIds / prepareShotIds / reviewShotIds`，避免无意义全量重做；`preview_change_impact` 可在真正应用素材/时长/Prompt 变更前预估影响范围；`remake_shots` 只对给定（或影响分析得出的过时）镜头强制执行局部编译/检查并提交，旧 Take 与未受影响镜头保持不动。
+
+**制作计划**（`production_plans` 版本表）保存可审阅的意图（有序镜头项、计划时长/模式、素材角色、计划状态、锁定），`get_production_plan` 会把每项与实时 Cockpit 执行状态对齐——执行态只读派生，不复制进计划表，因此不会形成第二份过期状态。Agent 的 `save_production_plan` 按 `shotId` 合并，支持 `baseRevision` 乐观锁（过期返回 `409 stale_plan`），且**不会覆盖 `locked` 或 `userEditedFields`**；用户通过 `update_production_plan_item` 的修改会被保护，不被过时的 Agent 计划覆盖。审阅通过计划时会快照每个镜头的 Shot 指纹、Prompt id、参考签名与制作签名。之后镜头、时长、参考素材或已有 Prompt 发生变化时，`get_production_plan` 会返回 `staleFields`，执行状态变为 `stale`，旧计划不会覆盖新修改；任何保存都会生成新的草稿版本，需要重新审阅。网页“一键制作”页的 **Agent 工作台**提供计划表格、影响分析、变更历史与一键撤销。
+
+60 镜头“部分完成 MV”变更管理 E2E：`scripts/reliability/mv-change-e2e.mjs`；真实浏览器 CDP E2E：`scripts/reliability/browser-e2e.mjs`；实测结果见 [变更管理 E2E 报告](agent-change-management-report.md)。
 - 创作与检查：`build_context_package`、`apply_director_plan`、`compile_prompt`、`import_prompt`、`run_preflight`。
 - 渲染：`submit_render`、`inspect_render_jobs`、`wait_render_job`；本地后台工作使用 `inspect_jobs`。
 - 评审与设置：`prepare_take_review`、`review_take`、Provider/Workflow 检测工具。

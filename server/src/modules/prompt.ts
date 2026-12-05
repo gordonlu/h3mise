@@ -50,6 +50,26 @@ export function shotProductionSignature(shot: { production: unknown; durationSec
   return JSON.stringify({ production, durationSeconds: shot.durationSeconds, aspectRatio: shot.aspectRatio });
 }
 
+/** Bindings the given H3 mode actually consumes. */
+export function scopedReferenceBindings(bindings: ReferenceBinding[], mode: H3Mode): ReferenceBinding[] {
+  return bindings.filter((binding) => {
+    const first = binding.roles.includes('first_frame');
+    const last = binding.roles.includes('last_frame');
+    if (mode === 'vref2va' || mode === 'faceswap') return binding.type === 'image' || binding.type === 'video';
+    if (mode === 'ref2va') return binding.type === 'image' || binding.type === 'audio';
+    if (mode === 'i2va') return first;
+    if (mode === 'l2va') return last;
+    if (mode === 'fl2va') return first || last;
+    return false;
+  });
+}
+
+/** Reference signature restricted to the bindings the given H3 mode consumes.
+ * Shared by prompt compilation and change-impact staleness analysis. */
+export function scopedReferenceSignature(p: ProjectContext, shotId: string, mode: H3Mode): string {
+  return referenceSignatureV2(scopedReferenceBindings(listBindings(p, shotId), mode));
+}
+
 function pvFromRow(r: PvRow): PromptVersion {
   return {
     id: r.id,
@@ -103,16 +123,7 @@ export function createPrompt(
   const stage = input.stage ?? 'final';
   if (!['rewrite', 't2va', 'ref2va', 'audio_reference', 'final'].includes(stage)) throw new Error('invalid prompt stage');
   const productionSignature = shotProductionSignature(getShot(p, input.shotId));
-  const signature = referenceSignatureV2(listBindings(p, input.shotId).filter((binding) => {
-    const first = binding.roles.includes('first_frame');
-    const last = binding.roles.includes('last_frame');
-    if (input.h3Mode === 'vref2va' || input.h3Mode === 'faceswap') return binding.type === 'image' || binding.type === 'video';
-    if (input.h3Mode === 'ref2va') return binding.type === 'image' || binding.type === 'audio';
-    if (input.h3Mode === 'i2va') return first;
-    if (input.h3Mode === 'l2va') return last;
-    if (input.h3Mode === 'fl2va') return first || last;
-    return false;
-  }));
+  const signature = scopedReferenceSignature(p, input.shotId, input.h3Mode);
   p.db.run(
     `INSERT INTO prompt_versions (
        id, shot_id, source, director_plan_version_id, h3_mode, stage, reference_signature,

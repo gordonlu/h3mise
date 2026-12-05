@@ -31,7 +31,13 @@ import * as promptMod from '../modules/prompt.js';
 import { lintPrompt } from '../modules/prompt-lint.js';
 import * as preflightMod from '../modules/preflight.js';
 import * as renderBatchMod from '../modules/render-batch.js';
-import { waitForRenderJob } from '../modules/render-wait.js';
+import { waitForRenderJob, isRenderJobTerminal } from '../modules/render-wait.js';
+import * as agentCockpitMod from '../modules/agent-cockpit.js';
+import * as changeHistoryMod from '../modules/change-history.js';
+import * as impactMod from '../modules/impact-analysis.js';
+import * as productionPlanMod from '../modules/production-plan.js';
+import * as libraryMod from '../modules/library.js';
+import { submitRender, RenderSubmitError, expectedBatchJobsError } from '../modules/render-submission.js';
 import * as takesMod from '../modules/takes.js';
 import * as continuityMod from '../modules/continuity.js';
 import * as timelineMod from '../modules/timeline.js';
@@ -268,6 +274,256 @@ export function buildRoutes(services: AppServices): App {
 
   app.get('/api/guide/project', (c) => c.json(guideMod.projectGuideSummary(p(c))));
   app.get('/api/production', async (c) => c.json(await productionMod.productionOverview(p(c), services.providers)));
+
+  // Agent Cockpit: compact resume/status projection + derived handoff brief.
+  app.get('/api/agent/cockpit', async (c) => {
+    const ctx = p(c);
+    const providerId = c.req.query('providerId') || undefined;
+    const cockpit = await agentCockpitMod.buildCockpit(ctx, services.providers, { providerId });
+    const sections = (c.req.query('sections') || '').split(',').map((s) => s.trim()).filter(Boolean);
+    if (!sections.length) return c.json(cockpit);
+    // Section trimming keeps poll payloads small for long batches.
+    const trimmed: Record<string, unknown> = {
+      schema: cockpit.schema, generatedAt: cockpit.generatedAt, project: cockpit.project, phase: cockpit.phase,
+      progress: cockpit.progress, stageCounts: cockpit.stageCounts, recovery: cockpit.recovery, links: cockpit.links,
+    };
+    for (const name of sections) {
+      if (name in cockpit) (trimmed as Record<string, unknown>)[name] = (cockpit as unknown as Record<string, unknown>)[name];
+    }
+    return c.json(trimmed);
+  });
+  app.post('/api/agent/handoff', async (c) => {
+    const ctx = p(c);
+    const body = await c.req.json().catch(() => ({})) as { write?: boolean; providerId?: string };
+    const cockpit = await agentCockpitMod.buildCockpit(ctx, services.providers, { providerId: body.providerId });
+    const markdown = agentCockpitMod.buildHandoffMarkdown(cockpit);
+    if (body.write === false) return c.json({ markdown });
+    const written = agentCockpitMod.writeHandoff(ctx, cockpit);
+    services.bus.emit({ type: 'project.updated' });
+    return c.json({ relPath: written.relPath, url: `/api/file/${encodeURIComponent(written.relPath)}`, markdown });
+  });
+
+  // --- change history + safe undo ---------------------------------------
+  app.get('/api/agent/changes', (c) => {
+    const limit = Number(c.req.query('limit') ?? 100);
+    return c.json({ changes: changeHistoryMod.listChangeSets(p(c), Number.isFinite(limit) ? limit : 100) });
+  });
+  app.get('/api/agent/changes/:id', (c) => {
+    const change = changeHistoryMod.getChangeSet(p(c), c.req.param('id'));
+    return change ? c.json(change) : c.json({ error: 'change set not found' }, 404);
+  });
+  app.post('/api/agent/changes/:id/undo', async (c) => {
+    const ctx = p(c);
+    const body = await c.req.json().catch(() => ({})) as { dryRun?: boolean; force?: boolean };
+    const actor = changeHistoryMod.actorFromRequest(c);
+    try {
+      const report = await changeHistoryMod.undoChangeSet(ctx, c.req.param('id'), {
+        source: actor.source, actor: actor.actor, dryRun: body.dryRun === true, force: body.force === true,
+      });
+      if (!body.dryRun) services.bus.emit({ type: 'project.updated' });
+      return c.json(report);
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 409);
+    }
+  });
+
+  // --- change impact analysis + scoped remake ---------------------------
+  app.get('/api/agent/impact', (c) => {
+    const descriptor = c.req.query('assetId')
+      ? { type: 'asset' as const, assetId: String(c.req.query('assetId')) }
+      : c.req.query('shotIds')
+        ? { type: 'prompt' as const, shotIds: String(c.req.query('shotIds')).split(',').map((s) => s.trim()).filter(Boolean) }
+        : { type: 'all' as const };
+    return c.json(impactMod.analyzeImpact(p(c), descriptor, false));
+  });
+  app.post('/api/agent/impact/preview', async (c) => {
+    const body = await c.req.json().catch(() => ({})) as { descriptor?: impactMod.ImpactDescriptor };
+    const descriptor = body.descriptor ?? { type: 'all' as const };
+    return c.json(impactMod.analyzeImpact(p(c), descriptor, true));
+  });
+  app.post('/api/agent/remake', async (c) => {
+    const ctx = p(c);
+    const body = await c.req.json().catch(() => ({})) as {
+      shotIds?: unknown; providerId?: unknown; megapixels?: unknown; confirmPaid?: unknown;
+    };
+    const providerId = typeof body.providerId === 'string' && body.providerId.trim() ? body.providerId : (ctx.config.default_provider ?? 'mock');
+    if (providerId !== 'mock' && body.confirmPaid !== true) {
+      return c.json({ error: '付费局部重做必须显式 confirmPaid=true' }, 400);
+    }
+    let shotIds = Array.isArray(body.shotIds) ? body.shotIds.map(String).filter(Boolean) : [];
+    let impact: impactMod.ImpactReport | null = null;
+    if (!shotIds.length) {
+      impact = impactMod.analyzeImpact(ctx);
+      shotIds = impact.remakeShotIds;
+    }
+    if (!shotIds.length) {
+      return c.json({ submittedCount: 0, submitted: [], skipped: [], message: '没有需要重新生成的过时镜头；可先运行影响分析。', impact });
+    }
+    // Recompile stale Prompts/Preflights only inside the scoped set. Force
+    // scoped processing so a stale-but-selected Shot is not skipped as "done".
+    const prepared = await renderBatchMod.prepareRenderBatch(ctx, services.providers, {
+      providerId, force: true,
+      ...(body.megapixels !== undefined ? { megapixels: Number(body.megapixels) } : {}),
+      shotIds,
+    });
+    const submitted: Array<Record<string, unknown>> = [];
+    const skipped: Array<Record<string, unknown>> = [];
+    for (const shotId of shotIds) {
+      const promptVersionId = promptMod.listPrompts(ctx, shotId).filter((item) => item.stage === 'final').at(-1)?.id;
+      if (!promptVersionId) { skipped.push({ shotId, reason: '缺少 PromptVersion' }); continue; }
+      try {
+        const job = await renderGate(`render:${ctx.meta.id}:${shotId}`, () => submitRender(services, ctx, {
+          shotId, promptVersionId, providerId,
+          ...(body.megapixels !== undefined ? { megapixels: Number(body.megapixels) } : {}),
+          confirmed: body.confirmPaid === true,
+        }));
+        submitted.push({ shotId, jobId: job.id, promptVersionId, status: job.status });
+      } catch (error) {
+        if (error instanceof RenderSubmitError) skipped.push({ shotId, status: error.status, reason: error.message });
+        else skipped.push({ shotId, reason: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    const actor = changeHistoryMod.actorFromRequest(c);
+    changeHistoryMod.recordChangeSet(ctx, {
+      source: actor.source, actor: actor.actor, kind: 'remake_shots',
+      summary: `局部重做 ${submitted.length}/${shotIds.length} 个受影响镜头`,
+      items: submitted.map((s) => ({
+        entityType: 'renderJob', entityId: String(s.jobId), action: 'invoke' as const, reversible: false,
+        label: `${s.shotId} → ${s.jobId}`, note: '重做提交为渲染任务，不可通过撤销取消；旧 Take 全部保留，新 Take 需重新选择。',
+      })),
+      metadata: { shotIds, submitted, skipped, prepared: prepared.prepared.length },
+      undoable: false,
+    });
+    services.bus.emit({ type: 'project.updated' });
+    return c.json({
+      providerId, requested: shotIds.length, prepared: prepared.prepared.length,
+      submittedCount: submitted.length, skippedCount: skipped.length, submitted, skipped,
+    }, 201);
+  });
+
+  // --- reviewable production plan ---------------------------------------
+  app.get('/api/agent/plan', async (c) => {
+    const ctx = p(c);
+    const providerId = c.req.query('providerId') || undefined;
+    const cockpit = await agentCockpitMod.buildCockpit(ctx, services.providers, { providerId });
+    const plan = productionPlanMod.getPlanWithExecution(ctx, cockpit);
+    const versions = productionPlanMod.listPlanVersions(ctx).map((version) => ({
+      id: version.id, version: version.version, status: version.status, source: version.source,
+      revision: version.revision, createdAt: version.createdAt, updatedAt: version.updatedAt,
+      itemCount: version.items.length,
+    }));
+    return c.json({ plan, versions, cockpit: c.req.query('includeCockpit') === '1' ? cockpit : undefined });
+  });
+  app.post('/api/agent/plan', async (c) => {
+    const ctx = p(c);
+    const body = await c.req.json().catch(() => ({})) as productionPlanMod.SavePlanInput;
+    const actor = changeHistoryMod.actorFromRequest(c);
+    try {
+      const result = productionPlanMod.savePlan(ctx, { ...body, source: body.source ?? actor.source, actor: actor.actor });
+      changeHistoryMod.recordChangeSet(ctx, {
+        source: actor.source, actor: actor.actor, kind: 'save_production_plan',
+        summary: `保存制作计划 v${result.plan.version}（${result.created} 新增 / ${result.updated} 更新，保护 ${result.protected.length} 个用户字段）`,
+        items: [{
+          entityType: 'plan', entityId: result.plan.id, action: 'update', reversible: false,
+          label: `plan v${result.plan.version}`,
+          note: '计划版本已持久化；可在计划面板查看历史版本，执行状态始终以真实镜头数据为准。',
+        }],
+        metadata: { version: result.plan.version, protected: result.protected }, undoable: false,
+      });
+      services.bus.emit({ type: 'project.updated' });
+      const cockpit = await agentCockpitMod.buildCockpit(ctx, services.providers, {});
+      return c.json({ ...result, plan: productionPlanMod.getPlanWithExecution(ctx, cockpit) }, 201);
+    } catch (error) {
+      if (error instanceof productionPlanMod.PlanStaleError) {
+        return c.json({ error: error.message, code: 'stale_plan', currentRevision: error.currentRevision }, 409);
+      }
+      throw error;
+    }
+  });
+  app.patch('/api/agent/plan/items/:shotId', async (c) => {
+    const ctx = p(c);
+    const body = await c.req.json().catch(() => ({})) as Partial<productionPlanMod.ProductionPlanItem>;
+    const actor = changeHistoryMod.actorFromRequest(c);
+    const plan = productionPlanMod.updatePlanItem(ctx, c.req.param('shotId'), body, actor.source);
+    services.bus.emit({ type: 'project.updated' });
+    const cockpit = await agentCockpitMod.buildCockpit(ctx, services.providers, {});
+    return c.json({ plan: productionPlanMod.getPlanWithExecution(ctx, cockpit) });
+  });
+  app.post('/api/agent/plan/approve', async (c) => {
+    const ctx = p(c);
+    const body = await c.req.json().catch(() => ({})) as { status?: productionPlanMod.ProductionPlan['status'] };
+    const plan = productionPlanMod.setPlanStatus(ctx, body.status === 'draft' || body.status === 'archived' ? body.status : 'approved');
+    services.bus.emit({ type: 'project.updated' });
+    return c.json({ plan });
+  });
+
+  // --- Global cross-project reuse library -------------------------------
+  app.get('/api/library/stats', (c) => c.json(libraryMod.libraryStats(services.store)));
+  app.get('/api/library', (c) => {
+    const entries = libraryMod.listLibraryEntries(services.store, {
+      q: c.req.query('q') || undefined,
+      kind: c.req.query('kind') || undefined,
+      tag: c.req.query('tag') || undefined,
+      favorite: c.req.query('favorite') === '1' || c.req.query('favorite') === 'true',
+      limit: Number(c.req.query('limit') ?? 200),
+    });
+    return c.json({ entries, stats: libraryMod.libraryStats(services.store) });
+  });
+  app.get('/api/library/:id/file', (c) => {
+    const entry = libraryMod.getLibraryEntry(services.store, c.req.param('id'));
+    if (!entry?.fileRelPath) return c.json({ error: 'library file not found' }, 404);
+    try {
+      return serveLocalFile(c, libraryMod.resolveLibraryFile(services.store, entry.fileRelPath));
+    } catch {
+      return c.json({ error: 'invalid library file path' }, 400);
+    }
+  });
+  app.get('/api/library/:id', (c) => {
+    const entry = libraryMod.getLibraryEntry(services.store, c.req.param('id'));
+    return entry ? c.json(entry) : c.json({ error: 'library entry not found' }, 404);
+  });
+  app.post('/api/library/publish', async (c) => {
+    const ctx = p(c);
+    const body = await c.req.json().catch(() => ({})) as libraryMod.PublishInput;
+    if (!body.kind || !body.sourceId) return c.json({ error: 'kind and sourceId are required' }, 400);
+    try {
+      const result = await libraryMod.publishFromProject(services.store, ctx, body);
+      return c.json(result, result.deduplicated ? 200 : 201);
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 422);
+    }
+  });
+  app.post('/api/library/:id/import', async (c) => {
+    const ctx = p(c);
+    const body = await c.req.json().catch(() => ({})) as libraryMod.ImportOptions;
+    const actor = changeHistoryMod.actorFromRequest(c);
+    try {
+      const result = await libraryMod.importFromLibrary(services.store, services.ffmpeg, ctx, c.req.param('id'), {
+        ...body, source: actor.source,
+      });
+      services.bus.emit({ type: 'project.updated' });
+      return c.json(result, 201);
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 422);
+    }
+  });
+  app.patch('/api/library/:id', async (c) => {
+    const body = await c.req.json().catch(() => ({})) as { name?: string; description?: string; tags?: string[]; favorite?: boolean };
+    try {
+      const entry = libraryMod.updateLibraryEntry(services.store, c.req.param('id'), body);
+      return c.json(entry);
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 404);
+    }
+  });
+  app.delete('/api/library/:id', async (c) => {
+    try {
+      const result = await libraryMod.deleteLibraryEntry(services.store, c.req.param('id'));
+      return c.json(result);
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 404);
+    }
+  });
   app.get('/api/production/audio', (c) => c.json(shotProductionMod.getProjectAudio(p(c))));
   app.patch('/api/production/audio', async (c) => c.json(shotProductionMod.updateProjectAudio(p(c), await c.req.json())));
   app.get('/api/auto-produce/plan', async (c) => c.json(await services.auto.buildPlan(p(c))));
@@ -400,10 +656,34 @@ export function buildRoutes(services: AppServices): App {
   });
   app.post('/api/story/beats/reorder', async (c) => c.json(storyMod.reorderBeats(p(c), (await c.req.json()).ids)));
   app.post('/api/story/beats/apply-proposal', async (c) => {
+    const ctx = p(c);
     const body = await c.req.json().catch(() => ({})) as { beats?: unknown; mode?: unknown; createMissingShots?: unknown };
     if (!Array.isArray(body.beats)) return c.json({ error: 'beats must be an array' }, 400);
     const mode = body.mode === 'append' ? 'append' : 'replace';
-    const result = applyBeatProposal(p(c), body.beats, { mode, createMissingShots: body.createMissingShots === true });
+    const beatIdsBefore = new Set(storyMod.listBeats(ctx).map((beat) => beat.id));
+    const shotIdsBefore = new Set(shotsMod.listShots(ctx).map((shot) => shot.id));
+    const result = applyBeatProposal(ctx, body.beats, { mode, createMissingShots: body.createMissingShots === true });
+    const beatIdsAfter = storyMod.listBeats(ctx);
+    const shotsAfter = shotsMod.listShots(ctx);
+    const newBeats = beatIdsAfter.filter((beat) => !beatIdsBefore.has(beat.id));
+    const newShots = shotsAfter.filter((shot) => !shotIdsBefore.has(shot.id));
+    const actor = changeHistoryMod.actorFromRequest(c);
+    const journalItems: changeHistoryMod.ChangeItem[] = [
+      ...newBeats.map((beat) => ({
+        entityType: 'beat' as const, entityId: beat.id, action: 'create' as const, label: beat.title, after: beat,
+      })),
+      ...newShots.map((shot) => ({
+        entityType: 'shot' as const, entityId: shot.id, action: 'create' as const, label: shot.title, after: shot,
+      })),
+    ];
+    if (journalItems.length) {
+      changeHistoryMod.recordChangeSet(ctx, {
+        source: actor.source, actor: actor.actor, kind: 'apply_story_plan',
+        summary: `应用镜头规划：新增 ${newBeats.length} 个 Beat、${newShots.length} 个镜头（${mode}）`,
+        items: journalItems,
+        metadata: { mode, shotsCreated: result.shotsCreated ?? newShots.length },
+      });
+    }
     services.bus.emit({ type: 'project.updated' });
     return c.json(result);
   });
@@ -562,10 +842,77 @@ export function buildRoutes(services: AppServices): App {
     for (const shot of shots) assetsMod.ensureShotEntityImageBindings(ctx, shot);
     return c.json(shots, 201);
   });
+  // Batch safe-field PATCH. Two shapes:
+  //   { ids: [...], patch: { h3Mode, aspectRatio, durationSeconds, ... } }
+  //   { items: [{ id, ...patch }, ...] }
+  // Per-item failures are collected, never abort the whole batch.
+  app.post('/api/shots/bulk-update', async (c) => {
+    const ctx = p(c);
+    const body = await c.req.json().catch(() => ({})) as {
+      ids?: unknown; patch?: Record<string, unknown>; items?: Array<Record<string, unknown>>;
+    };
+    const jobs: Array<{ id: string; patch: Record<string, unknown> }> = [];
+    if (Array.isArray(body.items)) {
+      for (const item of body.items) {
+        const id = item?.id ?? item?.shotId;
+        if (typeof id === 'string') {
+          const { id: _omitId, shotId: _omitShot, ...patch } = item;
+          jobs.push({ id, patch });
+        }
+      }
+    } else if (Array.isArray(body.ids) && body.patch && typeof body.patch === 'object') {
+      for (const id of body.ids.map(String)) jobs.push({ id, patch: body.patch });
+    } else {
+      return c.json({ error: 'provide items[] or {ids[], patch}' }, 400);
+    }
+    if (!jobs.length) return c.json({ error: 'no shot updates resolved' }, 400);
+    const updated = [];
+    const skipped = [];
+    const journalItems: changeHistoryMod.ChangeItem[] = [];
+    for (const job of jobs) {
+      let before: unknown = null;
+      try { before = changeHistoryMod.shotRestorePatch(shotsMod.getShot(ctx, job.id)); } catch { /* missing shot */ }
+      try {
+        const shot = shotsMod.updateShot(ctx, job.id, job.patch);
+        assetsMod.ensureShotEntityImageBindings(ctx, shot);
+        updated.push(shot);
+        if (before) {
+          journalItems.push({
+            entityType: 'shot', entityId: shot.id, action: 'update', label: `${shot.order}. ${shot.title}`,
+            before, after: changeHistoryMod.shotRestorePatch(shot),
+          });
+        }
+      } catch (error) {
+        skipped.push({ shotId: job.id, reason: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    const actor = changeHistoryMod.actorFromRequest(c);
+    if (journalItems.length) {
+      changeHistoryMod.recordChangeSet(ctx, {
+        source: actor.source, actor: actor.actor, kind: 'bulk_update_shots',
+        summary: `批量更新 ${journalItems.length} 个镜头（${Object.keys(jobs[0]?.patch ?? {}).join('、') || '字段'}）`,
+        items: journalItems,
+      });
+    }
+    services.bus.emit({ type: 'project.updated' });
+    return c.json({ updatedCount: updated.length, skippedCount: skipped.length, updated, skipped });
+  });
   app.patch('/api/shots/:id', async (c) => {
     const ctx = p(c);
-    const shot = shotsMod.updateShot(ctx, c.req.param('id'), await c.req.json());
+    const shotId = c.req.param('id');
+    const before = shotsMod.getShot(ctx, shotId);
+    const body = await c.req.json();
+    const shot = shotsMod.updateShot(ctx, shotId, body);
     assetsMod.ensureShotEntityImageBindings(ctx, shot);
+    const actor = changeHistoryMod.actorFromRequest(c);
+    changeHistoryMod.recordChangeSet(ctx, {
+      source: actor.source, actor: actor.actor, kind: 'update_shot',
+      summary: `更新镜头 ${shot.order}. ${shot.title}`,
+      items: [{
+        entityType: 'shot', entityId: shot.id, action: 'update', label: shot.title,
+        before: changeHistoryMod.shotRestorePatch(before), after: changeHistoryMod.shotRestorePatch(shot),
+      }],
+    });
     return c.json(shot);
   });
   app.get('/api/shots/:id/production', (c) => c.json({
@@ -918,18 +1265,10 @@ export function buildRoutes(services: AppServices): App {
     const shotId = String(body.shotId);
     const promptVersionId = String(body.promptVersionId);
     const providerId = String(body.providerId ?? ctx.config.default_provider ?? 'runninghub');
-    if (providerId === 'runninghub' && body.confirmed !== true) {
-      return c.json({ error: 'RunningHub 付费提交必须在查看最终 payload、参考顺序、成本和风险后明确确认' }, 400);
-    }
-    // P0-2: build the EXACT render intent (client overrides included), gate
-    // on that intent, and only then submit. The intent hash is persisted on
-    // the job so any later re-submission can be audited against it.
-    // P1: the whole gate+submit sequence is serialized per shot — preflight's
-    // duplicate check and the INSERT are separated by awaits, so two
-    // overlapping requests (double-click, multi-tab, different params) used to
-    // be able to pass the gate twice and double-charge.
-    return renderGate(`render:${ctx.meta.id}:${shotId}`, async () => {
-      const intent = await preflightMod.intentFromInput(ctx, services.providers, {
+    // P0-2/P1: the whole intent→preflight→submit sequence runs through the
+    // same per-shot keyed mutex as the batch endpoint (see submitRender).
+    try {
+      const job = await renderGate(`render:${ctx.meta.id}:${shotId}`, () => submitRender(services, ctx, {
         shotId,
         promptVersionId,
         providerId,
@@ -939,50 +1278,119 @@ export function buildRoutes(services: AppServices): App {
         resolution: body.resolution,
         megapixels: body.megapixels !== undefined ? Number(body.megapixels) : undefined,
         providerParams: body.providerParams ?? {},
+        confirmed: body.confirmed === true,
+      }));
+      const actor = changeHistoryMod.actorFromRequest(c);
+      changeHistoryMod.recordChangeSet(ctx, {
+        source: actor.source, actor: actor.actor, kind: 'submit_render',
+        summary: `提交渲染 ${job.id}（镜头 ${shotId}，${providerId}）`,
+        items: [{
+          entityType: 'renderJob', entityId: job.id, action: 'invoke', reversible: false,
+          label: `${shotId} → ${job.id}`, after: { shotId, providerId, status: job.status, providerTaskId: job.providerTaskId },
+          note: '渲染提交不可通过撤销取消；任务与生成的 Take 会被保留，也不会自动重复提交。',
+        }],
+        metadata: { shotId, providerId, promptVersionId }, undoable: false,
       });
-      const preflight = await preflightMod.runBasicPreflightIntent(ctx, services.providers, intent);
-      if (preflight.blocked) {
-        const reasons = preflight.basic
-          .flatMap((section) => section.checks)
-          .filter((check) => check.severity === 'error')
-          .map((check) => check.message);
-        return c.json({
-          error: reasons.length ? `生成检查未通过：${reasons.join('；')}` : '生成检查未通过，请查看检查结果',
-          preflight,
-        }, 422);
-      }
-      const runningHubProfile = services.providers.getProfileForMode(intent.mode, intent.workflowId);
-      const comfyProfile = services.providers.getComfyUiProfile();
-      const profileRef = providerId === 'comfyui'
-        ? { appId: `comfyui:${comfyProfile.clientId}`, checkedAt: comfyProfile.verification.checkedAt }
-        : { appId: runningHubProfile?.appId ?? providerId, checkedAt: runningHubProfile?.verification.checkedAt ?? null };
-      const intentHash = preflightMod.renderIntentHash(intent, profileRef);
-      const request = {
-        provider: providerId,
-        ...(intent.workflowId ? { workflowId: intent.workflowId } : {}),
-        // Resolve the App from the mode's (or shot/request-pinned) workflow profile.
-        // A raw unregistered aiAppId must never silently bypass workflow verification.
-        aiAppId: providerId === 'runninghub' ? (runningHubProfile?.appId ?? '2089265538441764866') : 'comfyui-local',
-        mode: intent.mode,
-        promptVersionId,
-        durationSeconds: intent.durationSeconds,
-        aspectRatio: intent.aspectRatio,
-        resolution: intent.resolution,
-        megapixels: intent.megapixels,
-        references: intent.references,
-        providerParams: intent.providerParams,
-      };
-      let job;
-      try {
-        job = services.queue.submit({ projectId: ctx.meta.id, shotId, promptVersionId, provider: providerId, request, intentHash });
-      } catch (e) {
-        if (e instanceof Error && /already active/.test(e.message)) {
-          return c.json({ error: e.message }, 409);
-        }
-        throw e;
-      }
       return c.json(job, 201);
-    });
+    } catch (error) {
+      if (error instanceof RenderSubmitError) {
+        return c.json(error.payload ?? { error: error.message }, error.status as 400);
+      }
+      throw error;
+    }
+  });
+
+  // Agent-oriented batch submission. Default target set = shots the batch plan
+  // classifies `ready`; explicit shotIds/items are gated identically. Shots
+  // with active jobs or candidate takes are skipped with reasons, never
+  // double-submitted. Paid providers still require confirmed=true.
+  app.post('/api/render/batch/submit', async (c) => {
+    const ctx = p(c);
+    const body = await c.req.json().catch(() => ({})) as {
+      providerId?: unknown; confirmed?: unknown; shotIds?: unknown; expectedJobs?: unknown;
+      shots?: Array<{ shotId?: unknown; promptVersionId?: unknown }>;
+      workflowId?: unknown; durationSeconds?: unknown; aspectRatio?: unknown;
+      resolution?: unknown; megapixels?: unknown; providerParams?: unknown;
+    };
+    const providerId = String(body.providerId ?? ctx.config.default_provider ?? 'runninghub');
+    if (providerId === 'runninghub' && body.confirmed !== true) {
+      return c.json({ error: 'RunningHub 付费批量提交必须显式 confirmPaid/confirmed' }, 400);
+    }
+    type Target = { shotId: string; promptVersionId?: string };
+    let targets: Target[] = [];
+    if (Array.isArray(body.shots) && body.shots.length) {
+      targets = body.shots
+        .filter((item) => item && typeof item.shotId === 'string')
+        .map((item) => ({ shotId: String(item.shotId), ...(item.promptVersionId ? { promptVersionId: String(item.promptVersionId) } : {}) }));
+    } else if (Array.isArray(body.shotIds) && body.shotIds.length) {
+      targets = body.shotIds.map((id) => ({ shotId: String(id) }));
+    } else {
+      const plan = await renderBatchMod.planRenderBatch(ctx, services.providers, {
+        providerId,
+        ...(body.megapixels !== undefined ? { megapixels: Number(body.megapixels) } : {}),
+      });
+      targets = plan.shots
+        .filter((item) => item.stage === 'ready')
+        .map((item) => ({ shotId: item.shotId, ...(item.promptVersionId ? { promptVersionId: item.promptVersionId } : {}) }));
+    }
+    if (targets.length > 200) return c.json({ error: 'batch size limit is 200 shots' }, 400);
+    // A paid batch must state the exact number of tasks the user approved.
+    // This is checked before the first submission so a mismatch costs nothing.
+    const expectedError = expectedBatchJobsError(providerId, body.expectedJobs, targets.length);
+    if (expectedError) return c.json({ error: expectedError, expectedJobs: targets.length }, 400);
+
+    const submitted: Array<Record<string, unknown>> = [];
+    const skipped: Array<Record<string, unknown>> = [];
+    for (const target of targets) {
+      let promptVersionId = target.promptVersionId;
+      if (!promptVersionId) {
+        promptVersionId = promptMod.listPrompts(ctx, target.shotId).filter((item) => item.stage === 'final').at(-1)?.id;
+      }
+      if (!promptVersionId) {
+        skipped.push({ shotId: target.shotId, status: 422, reason: '缺少 PromptVersion，请先 prepare_render_batch 或 compile_prompt' });
+        continue;
+      }
+      try {
+        const job = await renderGate(`render:${ctx.meta.id}:${target.shotId}`, () => submitRender(services, ctx, {
+          shotId: target.shotId,
+          promptVersionId: promptVersionId!,
+          providerId,
+          workflowId: body.workflowId !== undefined ? (body.workflowId === null ? null : String(body.workflowId)) : undefined,
+          durationSeconds: body.durationSeconds !== undefined ? Number(body.durationSeconds) : undefined,
+          aspectRatio: body.aspectRatio !== undefined ? String(body.aspectRatio) : undefined,
+          resolution: body.resolution !== undefined ? String(body.resolution) : undefined,
+          megapixels: body.megapixels !== undefined ? Number(body.megapixels) : undefined,
+          providerParams: (body.providerParams as Record<string, unknown>) ?? {},
+          confirmed: body.confirmed === true,
+        }));
+        submitted.push({ shotId: target.shotId, jobId: job.id, promptVersionId: job.promptVersionId, status: job.status });
+      } catch (error) {
+        if (error instanceof RenderSubmitError) {
+          skipped.push({ shotId: target.shotId, status: error.status, reason: error.message });
+        } else {
+          skipped.push({ shotId: target.shotId, reason: error instanceof Error ? error.message : String(error) });
+        }
+      }
+    }
+    const batchActor = changeHistoryMod.actorFromRequest(c);
+    if (submitted.length) {
+      changeHistoryMod.recordChangeSet(ctx, {
+        source: batchActor.source, actor: batchActor.actor, kind: 'submit_render_batch',
+        summary: `批量提交 ${submitted.length}/${targets.length} 个镜头渲染（${providerId}）`,
+        items: submitted.map((s) => ({
+          entityType: 'renderJob', entityId: String(s.jobId), action: 'invoke' as const, reversible: false,
+          label: `${s.shotId} → ${s.jobId}`,
+          note: '批量渲染提交不可通过撤销取消；任务与 Take 保留，撤销不会触发重复提交。',
+        })),
+        metadata: { providerId, submitted, skipped }, undoable: false,
+      });
+    }
+    services.bus.emit({ type: 'project.updated' });
+    return c.json({
+      providerId, requested: targets.length,
+      submittedCount: submitted.length, skippedCount: skipped.length,
+      submitted, skipped,
+    }, 201);
   });
 
   const resolveRenderJob = async (jobId: string, projectId?: string): Promise<RenderJob | null> => {
@@ -1044,6 +1452,60 @@ export function buildRoutes(services: AppServices): App {
       timeoutSeconds,
     });
   });
+  // Aggregate bounded wait for many jobs in ONE agent/HTTP call. Polls the
+  // authoritative resolver locally; `settle: "all"` (default) completes when
+  // every job is terminal or the deadline hits, `"any"` returns as soon as one
+  // settles so the agent can review early takes while the rest render.
+  app.post('/api/render/batch/wait', async (c) => {
+    const body = await c.req.json().catch(() => ({})) as {
+      jobIds?: unknown; projectId?: unknown; timeoutSeconds?: unknown; settle?: unknown;
+    };
+    const ids = Array.isArray(body.jobIds) ? [...new Set(body.jobIds.map(String).filter(Boolean))] : [];
+    if (!ids.length) return c.json({ error: 'jobIds must be a non-empty array' }, 400);
+    if (ids.length > 200) return c.json({ error: 'batch wait limit is 200 jobs' }, 400);
+    let timeoutSeconds = Number(body.timeoutSeconds ?? 25);
+    if (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 30) {
+      return c.json({ error: 'timeoutSeconds must be an integer from 1 to 30' }, 400);
+    }
+    const projectId = body.projectId !== undefined && body.projectId !== null ? String(body.projectId) : undefined;
+    const settleAny = body.settle === 'any';
+    const deadline = Date.now() + timeoutSeconds * 1000;
+    const sleep = (ms: number) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
+    const compact = (job: Awaited<ReturnType<typeof resolveRenderJob>>) => job && ({
+      id: job.id, projectId: job.projectId, shotId: job.shotId, status: job.status,
+      provider: job.provider, providerTaskId: job.providerTaskId, takeId: job.takeId,
+      promptVersionId: job.promptVersionId, error: job.error, updatedAt: job.updatedAt, finishedAt: job.finishedAt,
+    });
+    type Snapshot = Record<string, unknown> | null;
+    let jobs: Snapshot[] = [];
+    let condition = false;
+    for (;;) {
+      jobs = await Promise.all(ids.map(async (id) => {
+        try {
+          const job = await resolveRenderJob(id, projectId);
+          return job ? compact(job) : { jobId: id, missing: true };
+        } catch (error) {
+          return { jobId: id, error: error instanceof Error ? error.message : String(error), status: (error as HttpError).status ?? null };
+        }
+      }));
+      const terminalCount = jobs.filter((j) => j && !j.missing && isRenderJobTerminal(String(j.status) as RenderJob['status'])).length;
+      condition = settleAny ? terminalCount > 0 : terminalCount === ids.length;
+      if (condition || Date.now() >= deadline || c.req.raw.signal.aborted) break;
+      await sleep(Math.min(500, Math.max(50, deadline - Date.now())));
+    }
+    const terminalCount = jobs.filter((j) => j && !j.missing && isRenderJobTerminal(String(j.status) as RenderJob['status'])).length;
+    return c.json({
+      settle: settleAny ? 'any' : 'all',
+      terminal: condition,
+      timedOut: !condition,
+      timeoutSeconds,
+      jobCount: ids.length,
+      terminalCount,
+      pendingCount: ids.length - terminalCount,
+      jobs,
+    });
+  });
+
   app.get('/api/render/:id', async (c) => {
     const job = await resolveRenderJob(c.req.param('id'), c.req.query('projectId'));
     return job ? c.json(job) : c.json({ error: 'job not found' }, 404);
@@ -1121,15 +1583,92 @@ export function buildRoutes(services: AppServices): App {
   app.patch('/api/takes/:id', async (c) => c.json(takesMod.updateTake(p(c), c.req.param('id'), await c.req.json())));
   app.post('/api/takes/:id/select', (c) => {
     const ctx = p(c);
-    const take = takesMod.selectTake(ctx, c.req.param('id'), services.bus);
+    const takeId = c.req.param('id');
+    const target = takesMod.getTake(ctx, takeId);
+    const previousSelected = takesMod.listTakes(ctx, target.shotId).find((take) => take.status === 'selected') ?? null;
+    const take = takesMod.selectTake(ctx, takeId, services.bus);
     // P1: a reselect invalidates the shot's old clips (old take is no longer
     // selected; the timeline must never export it).
     timelineMod.invalidateShotClips(ctx, take.shotId);
     shotsMod.resolveDependentsAfterSelection(ctx, take.shotId);
+    const actor = changeHistoryMod.actorFromRequest(c);
+    changeHistoryMod.recordChangeSet(ctx, {
+      source: actor.source, actor: actor.actor, kind: 'select_take',
+      summary: `镜头 ${take.shotId} 选择 Take ${take.id}`,
+      items: [{
+        entityType: 'takeSelection', entityId: take.shotId, action: 'update', label: `${take.shotId} → ${take.id}`,
+        before: { takeId: previousSelected?.id ?? null }, after: { takeId: take.id },
+      }],
+    });
     services.bus.emit({ type: 'project.updated' });
     return c.json(take);
   });
-  app.post('/api/takes/:id/reject', (c) => c.json(takesMod.rejectTake(p(c), c.req.param('id'))));
+  // Batch take selection for agent review checkpoints. Each selection runs
+  // the exact same side effects as the single route (clip invalidation and
+  // dependent-frame resolution); one bad item never aborts the whole batch.
+  app.post('/api/takes/batch-select', async (c) => {
+    const ctx = p(c);
+    const body = await c.req.json().catch(() => ({})) as {
+      selections?: Array<{ takeId?: unknown; shotId?: unknown }>;
+      takeIds?: unknown;
+    };
+    let entries: Array<{ takeId?: unknown; shotId?: unknown }> = [];
+    if (Array.isArray(body.selections)) entries = body.selections;
+    else if (Array.isArray(body.takeIds)) entries = body.takeIds.map((takeId) => ({ takeId }));
+    else return c.json({ error: 'provide selections[] or takeIds[]' }, 400);
+    const selected = [];
+    const skipped = [];
+    const journalItems: changeHistoryMod.ChangeItem[] = [];
+    for (const entry of entries) {
+      try {
+        let takeId = typeof entry.takeId === 'string' ? entry.takeId : '';
+        let shotIdForLookup = typeof entry.shotId === 'string' ? entry.shotId : '';
+        if (!takeId && shotIdForLookup) {
+          takeId = takesMod.listTakes(ctx, shotIdForLookup).filter((take) => take.status === 'candidate').at(-1)?.id ?? '';
+        }
+        if (!takeId) throw new Error('takeId is required');
+        if (!shotIdForLookup) shotIdForLookup = takesMod.getTake(ctx, takeId).shotId;
+        const previousSelected = takesMod.listTakes(ctx, shotIdForLookup).find((take) => take.status === 'selected') ?? null;
+        const take = takesMod.selectTake(ctx, takeId, services.bus);
+        timelineMod.invalidateShotClips(ctx, take.shotId);
+        shotsMod.resolveDependentsAfterSelection(ctx, take.shotId);
+        selected.push({ shotId: take.shotId, takeId: take.id, status: take.status });
+        journalItems.push({
+          entityType: 'takeSelection', entityId: take.shotId, action: 'update', label: `${take.shotId} → ${take.id}`,
+          before: { takeId: previousSelected?.id ?? null }, after: { takeId: take.id },
+        });
+      } catch (error) {
+        skipped.push({ ...entry, reason: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    const actor = changeHistoryMod.actorFromRequest(c);
+    if (journalItems.length) {
+      changeHistoryMod.recordChangeSet(ctx, {
+        source: actor.source, actor: actor.actor, kind: 'select_takes',
+        summary: `批量选择 ${journalItems.length} 个镜头的 Take`,
+        items: journalItems,
+      });
+    }
+    services.bus.emit({ type: 'project.updated' });
+    return c.json({ selectedCount: selected.length, skippedCount: skipped.length, selected, skipped });
+  });
+  app.post('/api/takes/:id/reject', (c) => {
+    const ctx = p(c);
+    const take = takesMod.rejectTake(ctx, c.req.param('id'));
+    const actor = changeHistoryMod.actorFromRequest(c);
+    changeHistoryMod.recordChangeSet(ctx, {
+      source: actor.source, actor: actor.actor, kind: 'reject_take',
+      summary: `拒绝 Take ${take.id}（${take.shotId}）`,
+      items: [{
+        entityType: 'take', entityId: take.id, action: 'update', reversible: false,
+        label: `${take.shotId} · ${take.id}`, after: { status: 'rejected' },
+        note: '拒绝状态可在审片界面重新处理；Take 文件不会被删除。',
+      }],
+      undoable: false,
+    });
+    services.bus.emit({ type: 'project.updated' });
+    return c.json(take);
+  });
   app.delete('/api/takes/:id', async (c) => {
     try {
       const take = await takesMod.deleteRejectedTake(p(c), c.req.param('id'));
@@ -1222,14 +1761,51 @@ export function buildRoutes(services: AppServices): App {
     return c.json(timelineMod.setTimelineMasterAudio(p(c), lineId));
   });
   app.post('/api/timeline/quick-build', (c) => {
-    const result = timelineMod.addMissingSelectedTakes(p(c));
+    const ctx = p(c);
+    const beforeIds = new Set(timelineMod.getTimeline(ctx).clips.map((clip) => clip.id));
+    const result = timelineMod.addMissingSelectedTakes(ctx);
+    const addedClips = result.clips.filter((clip) => !beforeIds.has(clip.id));
+    const actor = changeHistoryMod.actorFromRequest(c);
+    if (addedClips.length) {
+      changeHistoryMod.recordChangeSet(ctx, {
+        source: actor.source, actor: actor.actor, kind: 'quick_build_timeline',
+        summary: `快速组接时间线：新增 ${addedClips.length} 个片段`,
+        items: addedClips.map((clip) => ({
+          entityType: 'timelineClip', entityId: clip.id, action: 'create',
+          label: `${clip.shotId} · ${clip.takeId}`, after: clip,
+        })),
+      });
+    }
     services.bus.emit({ type: 'project.updated' });
     return c.json(result);
   });
-  app.post('/api/timeline/clips', async (c) => c.json(timelineMod.addClip(p(c), await c.req.json()), 201));
+  app.post('/api/timeline/clips', async (c) => {
+    const ctx = p(c);
+    const clip = timelineMod.addClip(ctx, await c.req.json());
+    const actor = changeHistoryMod.actorFromRequest(c);
+    changeHistoryMod.recordChangeSet(ctx, {
+      source: actor.source, actor: actor.actor, kind: 'add_timeline_clip',
+      summary: `添加时间线片段 ${clip.id}`,
+      items: [{ entityType: 'timelineClip', entityId: clip.id, action: 'create', label: `${clip.shotId} · ${clip.takeId}`, after: clip }],
+    });
+    services.bus.emit({ type: 'project.updated' });
+    return c.json(clip, 201);
+  });
   app.patch('/api/timeline/clips/:id', async (c) => c.json(timelineMod.updateClip(p(c), c.req.param('id'), await c.req.json())));
   app.delete('/api/timeline/clips/:id', (c) => {
-    timelineMod.removeClip(p(c), c.req.param('id'));
+    const ctx = p(c);
+    const clipId = c.req.param('id');
+    const before = timelineMod.getTimeline(ctx).clips.find((clip) => clip.id === clipId) ?? null;
+    timelineMod.removeClip(ctx, clipId);
+    if (before) {
+      const actor = changeHistoryMod.actorFromRequest(c);
+      changeHistoryMod.recordChangeSet(ctx, {
+        source: actor.source, actor: actor.actor, kind: 'delete_timeline_clip',
+        summary: `移除时间线片段 ${clipId}（Take 保留）`,
+        items: [{ entityType: 'timelineClip', entityId: clipId, action: 'delete', label: `${before.shotId} · ${before.takeId}`, before }],
+      });
+    }
+    services.bus.emit({ type: 'project.updated' });
     return c.json({ ok: true });
   });
   app.post('/api/timeline/clips/reorder', async (c) => c.json(timelineMod.reorderClips(p(c), (await c.req.json()).ids)));
@@ -1285,6 +1861,17 @@ export function buildRoutes(services: AppServices): App {
         pctx.close();
       }
     });
+    const exportActor = changeHistoryMod.actorFromRequest(c);
+    changeHistoryMod.recordChangeSet(ctx, {
+      source: exportActor.source, actor: exportActor.actor, kind: 'export_timeline',
+      summary: `导出时间线成片（后台任务 ${job.id}）`,
+      items: [{
+        entityType: 'export', entityId: job.id, action: 'invoke', reversible: false,
+        label: body.title ? String(body.title) : 'timeline export',
+        note: '导出为本地 FFmpeg 后台任务，生成的 mp4 不会被撤销删除。',
+      }],
+      metadata: { jobId: job.id, title: body.title ?? null }, undoable: false,
+    });
     return c.json({ jobId: job.id, status: job.status }, 202);
   });
 
@@ -1331,6 +1918,36 @@ export function buildRoutes(services: AppServices): App {
     services.bus.emit({ type: 'project.updated' });
     return c.json(asset, 201);
   });
+  // Batch local import for generated/programmatic MV assets. Per-file failures
+  // are collected so one missing path does not discard the whole set.
+  app.post('/api/assets/media/import-paths', async (c) => {
+    const ctx = p(c);
+    const body = await c.req.json().catch(() => ({})) as {
+      paths?: unknown; items?: Array<{ path?: unknown; label?: unknown }>;
+    };
+    const entries: Array<{ path: string; label?: string }> = [];
+    if (Array.isArray(body.items)) {
+      for (const item of body.items) {
+        if (item && typeof item.path === 'string') entries.push({ path: item.path, ...(typeof item.label === 'string' ? { label: item.label } : {}) });
+      }
+    } else if (Array.isArray(body.paths)) {
+      for (const path of body.paths) if (typeof path === 'string') entries.push({ path });
+    } else {
+      return c.json({ error: 'provide paths[] or items[{path,label}]' }, 400);
+    }
+    if (!entries.length) return c.json({ error: 'no import paths resolved' }, 400);
+    const imported = [];
+    const skipped = [];
+    for (const entry of entries) {
+      try {
+        imported.push(await mediaMod.importPath(ctx, services.ffmpeg, entry));
+      } catch (error) {
+        skipped.push({ path: entry.path, reason: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    services.bus.emit({ type: 'project.updated' });
+    return c.json({ importedCount: imported.length, skippedCount: skipped.length, imported, skipped }, 201);
+  });
 
   app.post('/api/assets/media/:id/extract-frame', async (c) => {
     const body = await c.req.json().catch(() => ({}));
@@ -1361,7 +1978,83 @@ export function buildRoutes(services: AppServices): App {
   });
 
   app.get('/api/assets/bindings', (c) => c.json(assetsMod.listBindings(p(c), c.req.query('shotId') ?? null)));
-  app.post('/api/assets/bindings', async (c) => c.json(assetsMod.createBinding(p(c), await c.req.json()), 201));
+  app.post('/api/assets/bindings', async (c) => {
+    const ctx = p(c);
+    const binding = assetsMod.createBinding(ctx, await c.req.json());
+    const actor = changeHistoryMod.actorFromRequest(c);
+    changeHistoryMod.recordChangeSet(ctx, {
+      source: actor.source, actor: actor.actor, kind: 'create_reference_binding',
+      summary: `绑定素材 ${binding.assetId} → ${binding.shotId ?? '项目级'}（${binding.roles.join('/')}）`,
+      items: [{ entityType: 'binding', entityId: binding.id, action: 'create', label: binding.label, after: binding }],
+    });
+    services.bus.emit({ type: 'project.updated' });
+    return c.json(binding, 201);
+  });
+  // Batch bindings for large multi-shot MVs. Accepts either explicit items[]
+  // or a fan-out: one assetId + shotIds[] applies the same role/policy to many
+  // shots (the core asset-reuse path). Per-item failures are collected.
+  app.post('/api/assets/bindings/bulk', async (c) => {
+    const ctx = p(c);
+    const body = await c.req.json().catch(() => ({})) as {
+      items?: Array<Record<string, unknown>>;
+      shotIds?: unknown; assetId?: unknown; roles?: unknown;
+      preserve?: unknown; ignore?: unknown; label?: unknown;
+      referenceUse?: unknown; framePolicy?: unknown; audioPolicy?: unknown;
+      targetEntityId?: unknown; sourceEntityId?: unknown;
+    };
+    type BindingInput = Parameters<typeof assetsMod.createBinding>[1];
+    const items: BindingInput[] = [];
+    if (Array.isArray(body.items)) {
+      for (const item of body.items) items.push(item as BindingInput);
+    } else if (typeof body.assetId === 'string' && Array.isArray(body.shotIds)) {
+      if (!Array.isArray(body.roles) || body.roles.length === 0) {
+        return c.json({ error: 'roles[] is required when fanning one asset out to shotIds[]' }, 400);
+      }
+      const roles = body.roles as BindingInput['roles'];
+      for (const shotId of body.shotIds.map(String)) {
+        items.push({
+          assetId: body.assetId,
+          shotId,
+          roles,
+          ...(body.preserve !== undefined ? { preserve: body.preserve as string[] } : {}),
+          ...(body.ignore !== undefined ? { ignore: body.ignore as string[] } : {}),
+          ...(body.label !== undefined ? { label: String(body.label) } : {}),
+          ...(body.referenceUse !== undefined ? { referenceUse: body.referenceUse as BindingInput['referenceUse'] } : {}),
+          ...(body.framePolicy !== undefined ? { framePolicy: body.framePolicy as BindingInput['framePolicy'] } : {}),
+          ...(body.audioPolicy !== undefined ? { audioPolicy: body.audioPolicy as BindingInput['audioPolicy'] } : {}),
+          ...(body.targetEntityId !== undefined ? { targetEntityId: body.targetEntityId as string | null } : {}),
+          ...(body.sourceEntityId !== undefined ? { sourceEntityId: body.sourceEntityId as string | null } : {}),
+        });
+      }
+    } else {
+      return c.json({ error: 'provide items[] or {assetId, shotIds[], roles[]}' }, 400);
+    }
+    if (!items.length) return c.json({ error: 'no bindings resolved' }, 400);
+    if (items.length > 500) return c.json({ error: 'bulk binding limit is 500 items' }, 400);
+    const created = [];
+    const skipped = [];
+    for (const item of items) {
+      try {
+        created.push(assetsMod.createBinding(ctx, item));
+      } catch (error) {
+        skipped.push({ shotId: item.shotId ?? null, assetId: item.assetId, reason: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    const actor = changeHistoryMod.actorFromRequest(c);
+    if (created.length) {
+      const fanOut = typeof body.assetId === 'string' && Array.isArray(body.shotIds) ? body.shotIds.length : null;
+      changeHistoryMod.recordChangeSet(ctx, {
+        source: actor.source, actor: actor.actor, kind: 'bulk_create_bindings',
+        summary: fanOut ? `素材 ${body.assetId} 复用到 ${created.length}/${fanOut} 个镜头` : `批量创建 ${created.length} 条素材绑定`,
+        items: created.map((binding) => ({
+          entityType: 'binding' as const, entityId: binding.id, action: 'create' as const,
+          label: `${binding.shotId ?? 'project'} · ${binding.roles.join('/')}`, after: binding,
+        })),
+      });
+    }
+    services.bus.emit({ type: 'project.updated' });
+    return c.json({ createdCount: created.length, skippedCount: skipped.length, created, skipped }, 201);
+  });
   app.post('/api/assets/bindings/reorder', async (c) => {
     const body = await c.req.json();
     return c.json(assetsMod.reorderBindings(p(c), String(body.shotId ?? ''), Array.isArray(body.ids) ? body.ids.map(String) : []));
@@ -1373,7 +2066,19 @@ export function buildRoutes(services: AppServices): App {
   });
   app.patch('/api/assets/bindings/:id', async (c) => c.json(assetsMod.updateBinding(p(c), c.req.param('id'), await c.req.json())));
   app.delete('/api/assets/bindings/:id', (c) => {
-    assetsMod.deleteBinding(p(c), c.req.param('id'));
+    const ctx = p(c);
+    const bindingId = c.req.param('id');
+    const before = assetsMod.listBindings(ctx).find((binding) => binding.id === bindingId) ?? null;
+    assetsMod.deleteBinding(ctx, bindingId);
+    if (before) {
+      const actor = changeHistoryMod.actorFromRequest(c);
+      changeHistoryMod.recordChangeSet(ctx, {
+        source: actor.source, actor: actor.actor, kind: 'delete_reference_binding',
+        summary: `移除素材绑定 ${bindingId}（${before.shotId ?? '项目级'}）`,
+        items: [{ entityType: 'binding', entityId: bindingId, action: 'delete', label: before.label, before }],
+      });
+    }
+    services.bus.emit({ type: 'project.updated' });
     return c.json({ ok: true });
   });
 

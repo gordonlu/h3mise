@@ -132,6 +132,12 @@ First call `GET /api/session` and keep the returned `h3mise_session` cookie for 
 
 Agent MCP shortcuts:
 
+- **Start or resume with `get_production_cockpit`** (read model in `server/src/modules/agent-cockpit.ts`, `GET /api/agent/cockpit`). It returns compact per-shot state, active jobs, the review queue, blockers and ready-to-use `nextActions`; `export_production_handoff` writes the derived `handoff/RESUME.md`. For large multi-shot projects use batch tools instead of per-shot loops: `apply_story_plan` (beats + materialized shots), `bulk_update_shots`, `bulk_import_media`, `bulk_create_bindings` (one asset fanned out to many shots), `prepare_render_batch`, `submit_render_batch`, `wait_render_jobs` (many jobs per bounded call), `list_review_queue` + `select_takes`, then `quick_build_timeline`, `run_film_check`, `export_timeline`, `wait_background_job`. After an interruption or server restart, resume from the cockpit and its `recovery.activeJobIds`; never resubmit an unknown task — the queue recovers persisted jobs. Re-read the cockpit before batch selection so human UI choices are preserved. The 60-shot Mock MV e2e (`scripts/reliability/mv-agent-e2e.mjs`, report `docs/agent-mv-e2e-report.md`) is the reference flow.
+
+- For a paid batch, `submit_render_batch` requires `confirmPaid=true` and, for RunningHub, `expectedJobs` equal to the exact number about to submit. A mismatch is rejected before the first task, so the user's approved count and the actual paid count cannot drift.
+- A production plan is intent, never execution. Approval snapshots the Shot fingerprint, Prompt id, reference signature and production signature. Later Shot/duration/reference/Prompt edits appear as `staleFields` in `GET /api/agent/plan` and the Agent Workbench; an old approved plan is never executed over them. Any `save_production_plan` write starts a new draft revision, so re-approve after an edit.
+- The global reuse library lives at `GET /api/library` and `/library`; publishing copies content out of the current project, importing copies it in with new project-owned IDs and files. A successful import closes the drawer and shows the success banner at the top. Deleting a library entry never removes an already-imported project copy.
+
 - Use `agent_session` to attach your model (the MCP client forwards that model label on subsequent calls without overwriting it), `prepare_ai_action` for the inference payload (defaults to `imageMode: "paths"` so reference images return local file paths in `inference.imageFiles` instead of inline base64), and `apply_ai_result` with `persist: true` on the completing answer to save validated plans/prompts atomically. Read `result.saved.directorPlanVersionId` or `result.saved.promptVersionId`; never guess IDs or issue an extra save. Repeat the same request ID to recover the same receipt, without creating another version. Default `persist: false` preserves UI draft behavior; it cannot retroactively persist a completed preview request.
 - Use `inspect_ai_requests` for pending work and its next inference step (`imageMode: "paths"` by default), or `view: "detail"` with `requestId` to inspect a completed/failed/stale request.
 - `submit_render` accepts `mock` offline without paid confirmation, and requires `confirmPaid: true` for `runninghub` / `comfyui` (forwarding `confirmed: true` to `/api/render`).
@@ -243,6 +249,13 @@ Shot Composer is a per-shot 2D stage for placing still layers and previewing a c
 - `server/src/ffmpeg.ts`: trim, frame preview, transition concat, and export encoding.
 - `server/src/modules/preflight.ts`: deterministic checks before paid submission.
 - `server/src/modules/render.ts`: persistent queue and reconciliation.
+- `server/src/modules/change-history.ts`: append-only ChangeSet journal and conservative undo (generated Takes and paid tasks are preserved).
+- `server/src/modules/impact-analysis.ts`: deterministic Prompt/reference/take/timeline staleness and scoped remake lists.
+- `server/src/modules/production-plan.ts`: versioned reviewable plan, optimistic revisions, user locks, approval input snapshots, and stale reconciliation.
+- `server/src/modules/library.ts`: home-level cross-project reuse library, publish/import copies, and path-safe file serving.
+- `web/src/components/AgentWorkbench.vue`: Production-page plan/impact/history surface.
+- `web/src/pages/LibraryPage.vue`: `/library` browse/publish/import UI.
+- `server/src/modules/agent-cockpit.ts`: Agent cockpit/resume read model (`GET /api/agent/cockpit`, `POST /api/agent/handoff`) composing production overview, render batch plan, jobs, takes and timeline without a second store. `server/src/modules/render-submission.ts` is the shared intent→Preflight→hash→queue gate for single and batch (`/api/render/batch/submit`) submission; batch wait/select and bulk shot/binding/media routes are in `server/src/http/routes.ts`, exposed by `tools/h3mise-mcp.mjs` as the cockpit/batch MCP tools.
 - `server/src/modules/storyboard.ts`: optional text boards, paid image jobs, reconciliation, splitting, and panel versioning.
 - `server/src/modules/story-skeletons.ts`: built-in narrative structures, local matching, AI ranking fallback, and Beat creation.
 - `server/src/modules/story-pipeline.ts`: atomic Beat proposal application, uncovered Beat-to-Shot materialization, and minimum DirectorPlan creation.

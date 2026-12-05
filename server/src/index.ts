@@ -46,7 +46,13 @@ async function main(): Promise<void> {
     // project switch (providers.refresh()) cannot orphan an in-flight render.
     config.home,
   );
-  const queue = new RenderQueue(() => store, registry, ffmpeg, bus);
+  // Production keeps the 10s provider poll; isolated e2e/CI homes may shorten
+  // it via H3MISE_RENDER_POLL_MS (mock provider only needs local reconciliation).
+  const renderPollMs = Number(process.env.H3MISE_RENDER_POLL_MS ?? '');
+  const queue = new RenderQueue(
+    () => store, registry, ffmpeg, bus,
+    Number.isInteger(renderPollMs) && renderPollMs >= 100 ? renderPollMs : undefined,
+  );
   const jobs = new JobRunner(bus);
   const ai = new AIService(config.ai, join(config.home, 'skills'));
   const sessions = new SessionManager();

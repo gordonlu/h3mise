@@ -719,6 +719,54 @@ ALTER TABLE prompt_versions ADD COLUMN production_signature TEXT;
 `,
 });
 
+// Agent/user change journal + reviewable production plan (round 2).
+// Both are additive, project-scoped tables; legacy projects migrate in place.
+PROJECT_MIGRATIONS.push({
+  version: 29,
+  name: 'change-sets-and-production-plan',
+  sql: `
+CREATE TABLE IF NOT EXISTS change_sets (
+  id TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  source TEXT NOT NULL,
+  actor TEXT,
+  kind TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'applied',
+  undoable INTEGER NOT NULL DEFAULT 1,
+  undo_of_id TEXT,
+  items_json TEXT NOT NULL DEFAULT '[]',
+  metadata_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_change_sets_created ON change_sets(created_at);
+CREATE INDEX IF NOT EXISTS idx_change_sets_kind ON change_sets(kind);
+
+CREATE TABLE IF NOT EXISTS production_plans (
+  id TEXT PRIMARY KEY,
+  version INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'draft',
+  source TEXT NOT NULL DEFAULT 'agent',
+  revision INTEGER NOT NULL DEFAULT 1,
+  goal_json TEXT NOT NULL DEFAULT '{}',
+  items_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(version)
+);
+CREATE INDEX IF NOT EXISTS idx_production_plans_version ON production_plans(version);
+`,
+});
+
+// Plan approval snapshots. Migration 29 shipped the plan table without an
+// approval timestamp; keep this additive so early adopters migrate in place.
+PROJECT_MIGRATIONS.push({
+  version: 30,
+  name: 'production-plan-approval',
+  sql: `
+ALTER TABLE production_plans ADD COLUMN approved_at TEXT;
+`,
+});
+
 export const REGISTRY_MIGRATIONS: Migration[] = [
   {
     version: 1,
@@ -755,6 +803,38 @@ CREATE TABLE provider_profiles (
   profile_json TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+`,
+  },
+  {
+    version: 4,
+    name: 'global-reuse-library',
+    sql: `
+-- Cross-project reusable assets and production know-how. The library DB is
+-- the home-level registry; binary copies live under home/library/files so
+-- entries survive source-project deletion. Publishing is explicit and
+-- importing copies data into the target project (no live cross-project FK).
+CREATE TABLE IF NOT EXISTS library_entries (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  tags_json TEXT NOT NULL DEFAULT '[]',
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  file_rel_path TEXT,
+  media_kind TEXT,
+  preview_rel_path TEXT,
+  source_project_id TEXT,
+  source_project_title TEXT,
+  source_ref TEXT,
+  fingerprint TEXT,
+  use_count INTEGER NOT NULL DEFAULT 0,
+  favorite INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_library_kind ON library_entries(kind);
+CREATE INDEX IF NOT EXISTS idx_library_favorite ON library_entries(favorite);
+CREATE INDEX IF NOT EXISTS idx_library_source ON library_entries(source_project_id);
 `,
   },
 ];

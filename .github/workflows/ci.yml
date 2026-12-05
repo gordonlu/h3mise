@@ -80,5 +80,9 @@ jobs:
       - name: Build
         run: pnpm build
 
+      - name: Browser reuse-library UI E2E (Linux)
+        if: runner.os == 'Linux'
+        run: pnpm test:e2e:library-ui
+
       - name: Start app and verify built production UI
         run: pnpm test:smoke

@@ -36,6 +36,9 @@ let aiTimer: number | undefined;
 
 function onGlobalKeydown(e: KeyboardEvent): void {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+    // The immersive canvas owns Ctrl/⌘+K for its own node search; the global
+    // command palette must not steal it there.
+    if (route.path.startsWith('/studio/immersive')) return;
     e.preventDefault();
     paletteOpen.value = !paletteOpen.value;
   }

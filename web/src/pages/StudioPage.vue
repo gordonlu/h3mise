@@ -264,6 +264,9 @@ watch(() => route.query, () => applyDeepLink(), { deep: true });
       <span class="hf-spacer" />
       <template v-if="!noProject">
         <div class="hf-topbar-group">
+          <RouterLink to="/studio/immersive" class="hf-ghost hf-immersive-entry" :title="t('studio.immersive.openHint')">
+            <span class="hf-immersive-glyph" aria-hidden="true">◧</span>{{ t('studio.immersive.open') }}
+          </RouterLink>
           <RouterLink to="/studio/series" class="hf-ghost hf-link">{{ t('studio.series.open') }}</RouterLink>
           <button class="hf-ghost" :class="{ active: ui.leftOpen }" @click="ui.toggleLeft()">{{ t('studio.dock.nodes') }}</button>
           <button class="hf-ghost" :disabled="loading || !!error" :title="t('studio.view.arrangeHint')" @click="arrange">{{ t('studio.view.arrange') }}</button>

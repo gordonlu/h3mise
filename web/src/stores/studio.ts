@@ -69,6 +69,24 @@ export function studioNodeSize(node: CanvasNode): { width: number; height: numbe
   return NODE_SIZE[node.kind] ?? { width: 240, height: 140 };
 }
 
+/** Estimated rendered size used for the first Vue Flow viewport calculation and
+ * for windowing. Annotations carry their own user-resized size; every other
+ * card uses its measured height once BaseNode has reported one. */
+export function studioNodeDimensions(
+  node: CanvasNode,
+  measuredHeight?: number,
+): { width: number; height: number } {
+  if (node.kind === 'note' || node.kind === 'frame') {
+    const data = node.data as { width?: number; height?: number };
+    return {
+      width: data.width ?? studioNodeSize(node).width,
+      height: measuredHeight ?? data.height ?? studioNodeSize(node).height,
+    };
+  }
+  const size = studioNodeSize(node);
+  return { width: size.width, height: measuredHeight ?? size.height };
+}
+
 export const useStudioStore = defineStore('studio', () => {
   const graph = shallowRef<CanvasGraph | null>(null);
   const layout = ref<CanvasLayoutDoc | null>(null);
@@ -225,15 +243,19 @@ export const useStudioStore = defineStore('studio', () => {
       ...(graph.value?.nodes ?? []).map((node) => ({ node, position: positions.value.get(node.id) ?? { x: 0, y: 0 } })),
       ...(layout.value?.annotations ?? []).map((annotation) => ({ node: annotationNode(annotation), position: { x: annotation.x, y: annotation.y } })),
     ].map(({ node, position }) => {
-      const width = node.kind === 'note' || node.kind === 'frame'
-        ? (node.data as { width: number }).width
-        : studioNodeSize(node).width;
+      const dimensions = studioNodeDimensions(node, measuredHeights.value[node.id]);
       return {
         id: node.id,
         type: node.kind,
         position,
         data: { node },
-        style: { width: `${width}px` },
+        style: { width: `${dimensions.width}px` },
+        // Seed Vue Flow with an estimated size. Without it every node starts
+        // "uninitialized", `onlyRenderVisibleElements` treats all of them as
+        // visible, and a large project mounts the whole graph before its first
+        // measurement pass. With dimensions present, off-screen nodes are never
+        // mounted at all.
+        dimensions,
         hidden:
           (hiddenLanes.value.includes(node.kind === 'media' ? 'media' : node.kind === 'take' ? 'take' : node.lane) && node.kind !== 'note' && node.kind !== 'frame') ||
           (node.kind === 'character_state' && Boolean(node.groupId) && !expandedEntities.value.includes(node.groupId!)),

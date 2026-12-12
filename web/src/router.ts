@@ -13,6 +13,7 @@ export const router = createRouter({
     { path: '/shots', name: 'shots', component: () => import('./pages/ShotsPage.vue') },
     { path: '/shots/:id', name: 'shot', component: () => import('./pages/ShotPage.vue') },
     { path: '/studio', name: 'studio', component: () => import('./pages/StudioPage.vue') },
+    { path: '/studio/immersive', name: 'studio-immersive', component: () => import('./pages/ImmersiveStudioPage.vue') },
     { path: '/studio/series', name: 'studio-series', component: () => import('./pages/SeriesOverviewPage.vue') },
     { path: '/assets', name: 'assets', component: () => import('./pages/AssetsPage.vue') },
     { path: '/library', name: 'library', component: () => import('./pages/LibraryPage.vue') },

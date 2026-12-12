@@ -83,6 +83,16 @@
 .hf-ghost.active { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
 .hf-ghost.hf-icon-ghost { padding: 5px 8px; font-size: 13px; }
 .hf-ghost.hf-link { display: inline-flex; align-items: center; text-decoration: none; }
+/* Entry point to the immersive infinite-canvas mode (distinct treatment so it
+ * reads as a mode switch, not another panel toggle). */
+.hf-immersive-entry {
+  display: inline-flex; align-items: center; gap: 6px; text-decoration: none;
+  border-color: rgba(156, 142, 232, 0.45) !important;
+  background: linear-gradient(180deg, rgba(156, 142, 232, 0.16), rgba(156, 142, 232, 0.08)) !important;
+  color: var(--violet) !important; font-weight: 700;
+}
+.hf-immersive-entry:hover { border-color: var(--violet) !important; background: rgba(156, 142, 232, 0.24) !important; }
+.hf-immersive-glyph { font-size: 13px; line-height: 1; }
 .hf-body-row { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 420px; }
 .hf-body-row.no-inspector { grid-template-columns: minmax(0, 1fr); }
 .hf-body-row.is-resizing { user-select: none; cursor: col-resize; }

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createPinia, setActivePinia } from 'pinia';
 import { useStudioStore } from '../src/stores/studio';
+import { studioTranslations } from '../src/i18n/studio';
 import type { CanvasGraph, CanvasLayoutDoc } from '@h3mise/shared';
 
 test('viewport motion reuses node/edge projections and pinned positions', () => {
@@ -25,6 +26,35 @@ test('viewport motion reuses node/edge projections and pinned positions', () => 
   store.setHiddenLanes(['shot']);
   assert.notStrictEqual(store.flowNodes, nodes);
   assert.ok(store.flowNodes.every(node => node.hidden));
+});
+
+test('flow nodes seed dimensions so Vue Flow can cull before first mount', () => {
+  setActivePinia(createPinia());
+  const store = useStudioStore();
+  store.graph = { storyId: 's', nodes: Array.from({ length: 300 }, (_, i) => ({
+    id: `shot:${i}`, kind: 'shot', domainId: `${i}`, title: 'Shot', lane: 'shot',
+    rowKey: i, ports: [], badges: [], groupId: null, data: {},
+  })), edges: [] } as unknown as CanvasGraph;
+  store.layout = { storyId: 's', nodes: [], annotations: [],
+    view: { viewport: { x: 0, y: 0, zoom: 1 }, hiddenLanes: [], edgeVisibility: 'all' },
+  } as unknown as CanvasLayoutDoc;
+
+  assert.deepEqual(store.flowNodes[0].dimensions, { width: 305, height: 245 });
+  assert.match(String(store.flowNodes[0].style?.width), /^305px$/);
+  store.setMeasuredHeight('shot:0', 360);
+  store.flushMeasuredHeights();
+  assert.deepEqual(store.flowNodes[0].dimensions, { width: 305, height: 360 });
+});
+
+test('immersive canvas strings exist in every locale', () => {
+  const zhKeys = Object.keys(studioTranslations.zh).filter(
+    (key) => key.startsWith('studio.immersive.') || key.startsWith('studio.node.') || key.startsWith('studio.kind.'),
+  );
+  assert.ok(zhKeys.length >= 40, `expected the immersive dictionary, got ${zhKeys.length}`);
+  for (const locale of ['en', 'ja'] as const) {
+    const keys = new Set(Object.keys(studioTranslations[locale]));
+    for (const key of zhKeys) assert.ok(keys.has(key), `${locale} is missing ${key}`);
+  }
 });
 
 test('height measurements are deferred during pan/drag and flushed once after interaction ends', () => {

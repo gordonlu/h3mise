@@ -18,7 +18,7 @@
     "start": "pnpm --filter @h3mise/server start",
     "typecheck": "pnpm -r typecheck",
     "test": "node --test scripts/launch.test.mjs scripts/h3mise-cli.test.mjs && pnpm --filter @h3mise/server test",
-    "test:agent": "node --test scripts/h3mise-api.test.mjs scripts/h3mise-mcp.test.mjs && node --import ./server/node_modules/tsx/dist/loader.mjs --test web/test/studio-performance.test.ts",
+    "test:agent": "node --test scripts/h3mise-api.test.mjs scripts/h3mise-mcp.test.mjs && node --import ./server/node_modules/tsx/dist/loader.mjs --test web/test/studio-performance.test.ts web/test/infinite-layout.test.ts web/test/immersive-positions.test.ts",
     "test:smoke": "node scripts/smoke-production.mjs",
     "test:production": "node scripts/reliability/production.mjs --mode all",
     "test:e2e:mv": "node scripts/reliability/mv-agent-e2e.mjs --mode all",

@@ -63,7 +63,7 @@ const paid = usePaidActionStore();
 const toasts = useToastStore();
 const confirm = useConfirmStore();
 const rolePicker = useRolePickerStore();
-const { viewport, project, connectionStartHandle, fitView, zoomIn, zoomOut, setViewport, onNodesInitialized, updateNodeInternals } = useVueFlow();
+const { viewport, project, connectionStartHandle, fitView, zoomIn, zoomOut, setViewport, onNodesInitialized, updateNodeInternals, setNodes, setEdges, $destroy: destroyFlow } = useVueFlow();
 const persist = useLayoutPersist();
 const history = useLayoutHistory();
 useGraphSync();
@@ -109,6 +109,122 @@ const ghostNodes = computed(() =>
 );
 const canvasNodes = computed(() => [...store.flowNodes, ...ghostNodes.value] as unknown as Node[]);
 
+/**
+ * Viewport windowing for large projects.
+ *
+ * Vue Flow keeps every node in its internal store even with
+ * `only-render-visible-elements`: each pan/zoom recomputes visibility across
+ * all nodes and all edges. At 500 shots that is ~1000 nodes / ~1000 edges per
+ * frame. Once the initial view has settled we only hand Vue Flow the nodes
+ * intersecting the viewport (plus a generous overscan), so interaction cost is
+ * bounded by what the user can actually see.
+ *
+ * The window is quantised in flow coordinates, so small pans reuse the same
+ * projection instead of re-parsing nodes on every frame.
+ */
+const VIRTUALIZE_THRESHOLD = 180;
+const WINDOW_OVERSCAN = 0.7;
+const WINDOW_GRID = 128;
+const canvasSize = ref({ width: 0, height: 0 });
+const windowingEnabled = ref(false);
+const forceWindowAll = ref(false);
+const windowRect = ref<{ left: number; top: number; right: number; bottom: number } | null>(null);
+const draggingNodeIds = ref<string[]>([]);
+let windowFrame: number | null = null;
+let resizeObserver: ResizeObserver | null = null;
+
+function updateWindowRect(): void {
+  const box = canvasSize.value;
+  const vp = viewport.value;
+  if (!box.width || !box.height || !vp.zoom) return;
+  const width = box.width / vp.zoom;
+  const height = box.height / vp.zoom;
+  const left = -vp.x / vp.zoom;
+  const top = -vp.y / vp.zoom;
+  const q = (value: number) => Math.round(value / WINDOW_GRID) * WINDOW_GRID;
+  const next = {
+    left: q(left - width * WINDOW_OVERSCAN),
+    top: q(top - height * WINDOW_OVERSCAN),
+    right: q(left + width + width * WINDOW_OVERSCAN),
+    bottom: q(top + height + height * WINDOW_OVERSCAN),
+  };
+  const prev = windowRect.value;
+  if (
+    !prev ||
+    prev.left !== next.left ||
+    prev.top !== next.top ||
+    prev.right !== next.right ||
+    prev.bottom !== next.bottom
+  ) {
+    windowRect.value = next;
+  }
+}
+
+function scheduleWindowUpdate(): void {
+  if (windowFrame !== null) return;
+  windowFrame = requestAnimationFrame(() => {
+    windowFrame = null;
+    updateWindowRect();
+  });
+}
+
+function nodeRect(node: Node): { x: number; y: number; width: number; height: number } {
+  const dimensions = (node as unknown as { dimensions?: { width?: number; height?: number } }).dimensions;
+  const width = typeof node.style === 'object' ? Number.parseFloat(String(node.style?.width ?? '')) : NaN;
+  const measuredHeight = (node as unknown as { height?: number }).height;
+  return {
+    x: node.position.x,
+    y: node.position.y,
+    width: dimensions?.width || (Number.isFinite(width) ? width : 240),
+    height: dimensions?.height || measuredHeight || 140,
+  };
+}
+
+const windowedNodes = computed<Node[]>(() => {
+  const all = canvasNodes.value;
+  const rect = windowRect.value;
+  if (!windowingEnabled.value || forceWindowAll.value || !rect || all.length <= VIRTUALIZE_THRESHOLD) {
+    return all;
+  }
+  const pinned = new Set<string>([...store.selection, ...draggingNodeIds.value]);
+  return all.filter((node) => {
+    if (node.hidden && !pinned.has(node.id)) return false;
+    if (pinned.has(node.id) || node.id.startsWith('ghost:')) return true;
+    const box = nodeRect(node);
+    return (
+      box.x < rect.right &&
+      box.x + box.width > rect.left &&
+      box.y < rect.bottom &&
+      box.y + box.height > rect.top
+    );
+  });
+});
+
+const windowedEdges = computed<Edge[]>(() => {
+  const edges = store.flowEdges as unknown as Edge[];
+  if (!windowingEnabled.value || forceWindowAll.value || !windowRect.value) return edges;
+  const ids = new Set(windowedNodes.value.map((node) => node.id));
+  return edges.filter((edge) => ids.has(edge.source) && ids.has(edge.target));
+});
+
+/** Fit/focus needs every node available for the transform calculation; with
+ * seeded dimensions Vue Flow can measure them without mounting, so the extra
+ * state is short-lived. */
+async function withAllNodes(run: () => Promise<void>): Promise<void> {
+  const wasEnabled = windowingEnabled.value;
+  forceWindowAll.value = true;
+  await nextTick();
+  try {
+    await run();
+  } finally {
+    if (wasEnabled) {
+      window.setTimeout(() => { forceWindowAll.value = false; }, 60);
+    } else {
+      forceWindowAll.value = false;
+    }
+  }
+}
+
 watch(
   () => viewport.value.zoom,
   (zoom) => {
@@ -132,6 +248,24 @@ function laneNodeIds(lane: CanvasLane): string[] {
     .map((item) => item.id);
 }
 
+/** First Beat plus the first few shots of that Beat. Used as the opening frame
+ * for large graphs, where fitting the whole core is unreadable. */
+function openingColumnIds(): string[] {
+  const entries = store.flowNodes.filter((item) => !item.hidden);
+  const beatEntry = entries.find((item) => (item.data as { node?: CanvasNode }).node?.kind === 'beat');
+  if (!beatEntry) return [];
+  const beatNode = (beatEntry.data as { node: CanvasNode }).node;
+  const shots = entries
+    .filter((item) => {
+      const node = (item.data as { node?: CanvasNode }).node;
+      return node?.kind === 'shot' && (node.data as { storyBeatId?: string | null }).storyBeatId === beatNode.domainId;
+    })
+    .sort((a, b) => a.position.y - b.position.y)
+    .slice(0, 3)
+    .map((item) => item.id);
+  return [beatEntry.id, ...shots];
+}
+
 watch(
   () => store.focusRequest,
   (request) => void applyFocus(request),
@@ -141,19 +275,21 @@ watch(
 async function applyFocus(request: StudioFocusRequest | null): Promise<void> {
   if (!request) return;
   await nextTick();
-  if (request.kind === 'node') {
-    if (!store.flowNodes.some((item) => item.id === request.value)) return;
-    await fitView({ nodes: [request.value], padding: 0.45, duration: 300, maxZoom: 1.15 });
-  } else if (request.kind === 'lane') {
-    const ids = laneNodeIds(request.value);
-    if (ids.length > 0) await fitView({ nodes: ids, padding: 0.2, duration: 300, maxZoom: 0.9 });
-  } else if (request.kind === 'selection') {
-    if (store.selection.length > 0) {
-      await fitView({ nodes: [...store.selection], padding: 0.3, duration: 300, maxZoom: 1.15 });
+  await withAllNodes(async () => {
+    if (request.kind === 'node') {
+      if (!store.flowNodes.some((item) => item.id === request.value)) return;
+      await fitView({ nodes: [request.value], padding: 0.45, duration: 300, maxZoom: 1.15 });
+    } else if (request.kind === 'lane') {
+      const ids = laneNodeIds(request.value);
+      if (ids.length > 0) await fitView({ nodes: ids, padding: 0.2, duration: 300, maxZoom: 0.9 });
+    } else if (request.kind === 'selection') {
+      if (store.selection.length > 0) {
+        await fitView({ nodes: [...store.selection], padding: 0.3, duration: 300, maxZoom: 1.15 });
+      }
+    } else {
+      await fitView({ padding: 0.15, duration: 300 });
     }
-  } else {
-    await fitView({ padding: 0.15, duration: 300 });
-  }
+  });
 }
 
 function runSelected(): void {
@@ -238,11 +374,13 @@ function onNodeDblClick(event: NodeMouseEvent): void {
   if (annotation) void noteEditor.ask(annotation);
 }
 
-function onDragStart(): void {
+function onDragStart(event: NodeDragEvent): void {
+  draggingNodeIds.value = event.nodes.map((node) => node.id);
   store.setInteracting(true);
 }
 
 function onDragStop(event: NodeDragEvent): void {
+  draggingNodeIds.value = [];
   store.setInteracting(false);
   const before = event.nodes.map((node) => ({
     id: node.id,
@@ -323,6 +461,18 @@ function onKeydown(event: KeyboardEvent): void {
   }
 }
 let initialViewApplied = false;
+let windowingArmed = false;
+function armWindowing(): void {
+  if (windowingArmed) return;
+  windowingArmed = true;
+  // Let the initial fit/zoom settle before replacing the node projection.
+  window.setTimeout(() => {
+    if (disposed) return;
+    updateWindowRect();
+    windowingEnabled.value = true;
+  }, 120);
+}
+
 async function applyInitialView(): Promise<void> {
   if (initialViewApplied || store.focusRequest) return;
   initialViewApplied = true;
@@ -339,6 +489,17 @@ async function applyInitialView(): Promise<void> {
       return node && !item.hidden && ['beat', 'shot', 'takes', 'take', 'timeline', 'export'].includes(node.kind);
     })
     .map((item) => item.id);
+  // Large projects: a fit of the whole core is dominated by the Takes lane
+  // (one card per shot) and lands the viewport in the middle of the graph at
+  // the minimum zoom. Open on the first Beat column instead so the first paint
+  // is a readable starting point, not an arbitrary slice.
+  if (core.length > 150) {
+    const opening = openingColumnIds();
+    if (opening.length > 0) {
+      await fitView({ nodes: opening, padding: 0.2, minZoom: 0.55, maxZoom: 0.8, duration: 0 });
+      return;
+    }
+  }
   if (core.length > 0) {
     await fitView({ nodes: core, padding: 0.12, minZoom: 0.55, maxZoom: 0.8, duration: 0 });
   } else {
@@ -382,12 +543,24 @@ function scheduleHandleRefresh(forceAll = false): void {
 }
 
 onNodesInitialized(() => {
-  void nextTick().then(() => {
+  void nextTick().then(async () => {
     refreshHandleBounds(true);
-    if (store.focusRequest) return applyFocus(store.focusRequest);
-    return applyInitialView();
+    if (store.focusRequest) await applyFocus(store.focusRequest);
+    else await applyInitialView();
+    armWindowing();
   });
 });
+
+watch(
+  () => [viewport.value.x, viewport.value.y, viewport.value.zoom],
+  () => scheduleWindowUpdate(),
+);
+
+watch(
+  () => canvasSize.value,
+  () => scheduleWindowUpdate(),
+  { deep: true },
+);
 
 watch(
   () => store.lod,
@@ -409,16 +582,36 @@ watch(
   { flush: 'post' },
 );
 
+function measureCanvas(): void {
+  const element = canvasRoot.value;
+  if (!element) return;
+  const rect = element.getBoundingClientRect();
+  if (rect.width > 0 && rect.height > 0) {
+    canvasSize.value = { width: rect.width, height: rect.height };
+  }
+}
+
 onMounted(async () => {
   window.addEventListener('keydown', onKeydown);
   await nextTick();
+  measureCanvas();
+  if (canvasRoot.value) {
+    resizeObserver = new ResizeObserver(() => measureCanvas());
+    resizeObserver.observe(canvasRoot.value);
+  }
   refreshHandleBounds(true);
   if (store.focusRequest) await applyFocus(store.focusRequest);
 });
 onUnmounted(() => {
   disposed = true;
+  // Release Vue Flow's internal node DOM/state and its global store eagerly.
+  setNodes([]);
+  setEdges([]);
+  destroyFlow();
   store.setInteracting(false);
   if (handleFrame !== null) cancelAnimationFrame(handleFrame);
+  if (windowFrame !== null) cancelAnimationFrame(windowFrame);
+  resizeObserver?.disconnect();
   window.removeEventListener('keydown', onKeydown);
 });
 
@@ -513,8 +706,8 @@ function onDrop(event: DragEvent): void {
     <VueFlow
     class="hf-vueflow"
     :class="{ 'is-interacting': store.interacting }"
-    :nodes="canvasNodes"
-    :edges="(store.flowEdges as unknown as Edge[])"
+    :nodes="windowedNodes"
+    :edges="windowedEdges"
     :node-types="nodeTypes"
     :edge-types="edgeTypes"
     :only-render-visible-elements="true"

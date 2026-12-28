@@ -832,6 +832,21 @@ WHERE shot_id IN (SELECT id FROM shots WHERE primary_character_id IS NOT NULL);
 `,
 });
 
+// Index only batch-import identity. Shot, Take and timeline remain canonical.
+PROJECT_MIGRATIONS.push({
+  version: 35,
+  name: 'external-video-index',
+  sql: `
+CREATE TABLE video_imports (
+  take_id TEXT PRIMARY KEY REFERENCES takes(id) ON DELETE CASCADE,
+  fingerprint TEXT NOT NULL,
+  group_key TEXT
+);
+CREATE INDEX video_import_content ON video_imports(fingerprint);
+CREATE INDEX video_import_group ON video_imports(group_key);
+`,
+});
+
 export const REGISTRY_MIGRATIONS: Migration[] = [
   {
     version: 1,

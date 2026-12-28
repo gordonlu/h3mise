@@ -5,6 +5,7 @@
 import { workflowManualTranslations, workflowTranslations } from './workflow';
 import { shotTranslations } from './shot';
 import { studioTranslations } from './studio';
+import { dailyTranslations } from './dailies';
 import { roomTranslations } from './rooms';
 import { deskTranslations } from './desk';
 import { cutTranslations } from './cut';
@@ -15,6 +16,7 @@ import { productionTranslations } from './production';
 
 export const zh = {
   room: roomTranslations.zh,
+  daily: dailyTranslations.zh,
   desk: deskTranslations.zh,
   cut: cutTranslations.zh,
   mv: musicTranslations.zh,
@@ -368,6 +370,7 @@ export const zh = {
 
 export const en: typeof zh = {
   room: roomTranslations.en,
+  daily: dailyTranslations.en,
   desk: deskTranslations.en,
   cut: cutTranslations.en,
   mv: musicTranslations.en,
@@ -722,6 +725,7 @@ export const en: typeof zh = {
 export const ja: typeof zh = {
   ...zh,
   room: roomTranslations.ja,
+  daily: dailyTranslations.ja,
   desk: deskTranslations.ja,
   cut: cutTranslations.ja,
   mv: musicTranslations.ja,

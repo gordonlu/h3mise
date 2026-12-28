@@ -414,6 +414,17 @@ async function applyInverseItem(
       }
 
       // ---- Take selection ------------------------------------------------
+      case 'reviewStatus:update': {
+        const take=takesMod.getTake(p,item.entityId);
+        if(take.status!==item.after || !['rejected','candidate'].includes(String(item.before))) {
+          return report('skipped_conflict','Review changed');
+        }
+        if(!dry){
+          p.db.run('UPDATE takes SET status=? WHERE id=?',[item.before,item.entityId]);
+          inverseItems.push({...item,before:item.after,after:item.before,undoStatus:'reverted'});
+        }
+        return report('reverted','Review status');
+      }
       case 'takeSelection:update': {
         const shotId = item.entityId;
         const beforeTakeId = (item.before as { takeId?: string | null } | null)?.takeId ?? null;
@@ -463,6 +474,14 @@ async function applyInverseItem(
       // ---- Timeline clips ------------------------------------------------
       case 'timelineClip:create': {
         if (!clipExists(p, item.entityId)) return report('reverted', '时间线片段已不存在，视为已撤销。');
+        const expected=item.after as import('@h3mise/shared').TimelineClip|undefined;
+        if(expected?.shotId && expected.audio){
+          const current=timelineMod.shotClips(p,expected.shotId).find(c=>c.id===item.entityId);
+          // Later edits must survive even if the user undoes a whole assembly.
+          if(!current || !stableEqual({...current,updatedAt:undefined},{...expected,updatedAt:undefined})){
+            return report('skipped_conflict','片段已有后续编辑，已保留。');
+          }
+        }
         if (dry) return report('reverted', '预览：将从时间线移除该片段（Take 保留）。');
         timelineMod.removeClip(p, item.entityId);
         inverseItems.push({ ...item, action: 'delete', undoStatus: 'reverted' });

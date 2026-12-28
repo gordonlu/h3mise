@@ -31,6 +31,12 @@ Audition a different take across both cuts, review continuity with an AI script 
   Produced end to end by an AI Agent driving H3Mise (RunningHub × MiniMax H3 + Suno). Winner of the **Rising Creator Award** in the RunningHub Creator Contest (`Gordon_MiniMax`, [Winners](https://runninghubcncreator.apps.vibex.cn/winners)).
 - **Make an MV from your own song**: the [MV Starter Kit](MV_STARTER_KIT/en/README.md) provides a step-by-step route, RunningHub narrative & audio-locked lip-sync workflows, node mappings, singing prompts, and blank templates — ready to run with your own assets and account.
 
+## Import external videos and review takes
+
+Open **Quick review** (`/shots/review`) and choose files or a folder. MP4, MOV and WebM are supported up to 500 MB each. Browser playback depends on the codec. Preview the grouping of `Beach_v1` and `Beach_take02` into one shot, switch to folder or full-name grouping, edit titles to merge or split, or assign a row to an existing shot. Repeat batch imports skip identical files in the same episode. Originals stay untouched.
+
+Use **Space** to play or pause, **← →** to change takes, **↑ ↓** to change shots, **S** to select, **R** to reject or restore, and **Z** to undo a review action. Hover to preview on the contact sheet or select the page’s single-take imports in bulk. **Add to timeline** appends all missing selections from the current episode.
+
 ## Turn one song into an editable MV
 
 Open Music video at `/mv` in a fresh project. Import a song (2 seconds to 20 minutes) and optional LRC or plain lyrics. **Write full MV with AI** sends estimated tempo, energy, sections and lyrics to the project AI or attached agent. The song stays local during writing. Review the original story, cast and chapters, then edit the shots, camera and timing alongside the waveform. Up to eight shots are saved per page. Check estimated timings by ear.

@@ -10,6 +10,12 @@ H3Mise は追加依存のないローカル MCP stdio ブリッジを提供し�
 
 `get_canvas_graph({view:"summary",lane:"shots",limit:6})` は指定レーンのノード概要を返します。compact モードの既定は概要です。全体はページ指定なしで `view:"full"` を使います。`inspect_shot({shotId,view:"summary"})` で前後のショット ID と選択状態を確認できます。`inspect_mv({view:"sections"})` の連続区間は 0 起点で `from` と `to` の両端を含みます。次ページの `offset` に `nextOffset` を渡します。各ページは最大 12 件です。
 
+## 外部動画の読み込みと試写
+
+1. `import_video_batch({directory:"/絶対パス",limit:6})` で直下のファイルを自然順に確認します。最大 12 件で、同じページに `apply:true` と返された `projectId,episodeId` を指定して読み込み、`offset:nextOffset` で進みます。`items:[{path,group},{path,shotId}]` も使用できます。mode は `auto`、`folder`、`file` です。同一エピソード内の重複をスキップし、元動画と取り込んだテイクを保持します。生成は実行しません。
+2. `inspect_dailies({filter:"pending"})` でグループ、`inspect_dailies({shotId})` でテイクを取得します。既定 6 件、最大 12 件です。個別確認には `prepare_take_review` を使います。`decide_take({projectId,episodeId,takeId,expectedSelected,expectedStatus,action:"select"})` に直前の選択 ID または null と現在のテイク状態を渡します。既存の選択を置換するには `allowReplace:true` が必要です。関連する全クリップに反映します。除外・復元には `reject`、`restore` を使います。
+3. `select_single_takes({projectId,episodeId,takeIds})` は確認済みの `single` ID を最大 24 件受け付け、変更があれば全体を中止します。`quick_build_timeline({projectId,episodeId,compact:true})` は件数と取り消し ID を返します。採用・除外・配置は `undo_change_set({changeSetId})` で取り消せます。
+
 ## 原曲から編集可能な MV を作成
 
 1. 空の単一エピソードで `import_media_path` により曲を読み込み、`plan_mv({assetId,title,locale:"ja"})` を実行します。concept、lyrics（区間付き TXT、SRT、VTT、LRC または行ごと）、bpm、pace、performance（0–100）、pictures、portrait、vocal（同期済みのフル尺ボーカル）は任意です。`wait_background_job({jobId})` で完了を確認します。

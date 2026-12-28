@@ -68,6 +68,17 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
   return data as T;
 }
 
+/** Browser streams a File body directly. Never replay a partially sent import. */
+export async function uploadVideo<T>(query:URLSearchParams, file:File):Promise<T> {
+  await ensureSession();
+  const res=await fetch('/api/dailies/file?'+query,{
+    method:'POST', credentials:'same-origin', body:file, signal:AbortSignal.timeout(600_000),
+  });
+  const data=await res.json();
+  if(!res.ok)throw new ApiError(data.error??'io',res.status,data);
+  return data;
+}
+
 export const get = <T>(path: string) => api<T>('GET', path);
 export const post = <T>(path: string, body?: unknown) => api<T>('POST', path, body);
 export const patch = <T>(path: string, body?: unknown) => api<T>('PATCH', path, body);

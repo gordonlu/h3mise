@@ -159,6 +159,12 @@ export async function createTake(
       console.warn('[takes] frame extraction failed:', e);
     }
   }
+  return insertTake(p, input, id, now, posterPath, firstPath, lastPath);
+}
+
+/** Synchronous publication is also used by staged, transactional imports. */
+export function insertTake(p:ProjectContext, input:Parameters<typeof createTake>[1], id:string, now:string,
+  posterPath:string|null, firstPath:string|null, lastPath:string|null):Take {
   p.db.run(
     `INSERT INTO takes (id, shot_id, render_job_id, prompt_version_id, director_plan_version_id, source, provenance_json, local_video_path, poster_path, first_frame_path, last_frame_path, duration, status, rating, failure_tags_json, notes, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'candidate', NULL, '[]', ?, ?)`,
@@ -235,28 +241,7 @@ export async function importTake(
     model: input.provenance?.model?.trim() || undefined,
     prompt: input.provenance?.prompt?.trim() || undefined,
   };
-  const prompt = createPrompt(p, {
-    shotId: shot.id,
-    source: 'import',
-    h3Mode: shot.h3Mode ?? 't2va',
-    text: provenance.prompt ?? '',
-  });
-  const jobId = nextId(p.db, 'job');
-  const now = new Date().toISOString();
-  p.db.run(
-    `INSERT INTO render_jobs (
-       id, project_id, shot_id, prompt_version_id, director_plan_version_id,
-       provider, status, submitted_at, started_at, finished_at,
-       request_snapshot_json, provider_response_snapshot_json, cost_json,
-       error, created_at, updated_at
-     ) VALUES (?, ?, ?, ?, NULL, ?, 'LOCAL_READY', ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
-    [
-      jobId, p.meta.id, shot.id, prompt.id, provenance.provider ?? 'external', now, now, now,
-      j({ source: 'import', originalFileName: input.fileName }),
-      j({ imported: true, originalFileName: input.fileName }),
-      j({ credits: 0, unit: 'local import' }), now, now,
-    ],
-  );
+  const {prompt, jobId} = importReceipt(p,shot,provenance);
 
   try {
     const take = await createTake(p, {
@@ -280,6 +265,34 @@ export async function importTake(
     p.db.run('DELETE FROM prompt_versions WHERE id = ?', [prompt.id]);
     throw error;
   }
+}
+
+/** Keep an external file's audit prompt separate from the next render prompt. */
+export function importReceipt(p:ProjectContext, shot:ReturnType<typeof getShot>, provenance:TakeProvenance, batch=false) {
+  const prompt = createPrompt(p, {
+    shotId: shot.id,
+    source: 'import',
+    ...(batch ? {stage:'rewrite' as const} : {}),
+    h3Mode: shot.h3Mode ?? 't2va',
+    text: provenance.prompt ?? '',
+  });
+  const jobId = nextId(p.db, 'job');
+  const now = new Date().toISOString();
+  p.db.run(
+    `INSERT INTO render_jobs (
+       id, project_id, shot_id, prompt_version_id, director_plan_version_id,
+       provider, status, submitted_at, started_at, finished_at,
+       request_snapshot_json, provider_response_snapshot_json, cost_json,
+       error, created_at, updated_at
+     ) VALUES (?, ?, ?, ?, NULL, ?, 'LOCAL_READY', ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+    [
+      jobId, p.meta.id, shot.id, prompt.id, provenance.provider ?? 'external', now, now, now,
+      j({ source: 'import', originalFileName: provenance.originalFileName }),
+      j({ imported: true, originalFileName: provenance.originalFileName }),
+      j({ credits: 0, unit: 'local import' }), now, now,
+    ],
+  );
+  return {prompt,jobId};
 }
 
 export function updateTake(

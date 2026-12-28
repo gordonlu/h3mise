@@ -265,6 +265,17 @@ test('MCP exposes agent inference and compact render tracking without paid calls
     assert.equal(paths.at(-1),'POST /api/mv/separate');
     await call('plan_mv',{assetId:'song',title:'MV',projectId:'proj-1'});
     assert.deepEqual(bodies.at(-1),{method:'POST',url:'/api/mv/analyze',body:{projectId:'proj-1',config:{assetId:'song',title:'MV'}}});
+    await call('inspect_dailies',{shotId:'shot-003',limit:2,offset:4});
+    assert.equal(paths.at(-1),'GET /api/dailies?shotId=shot-003&offset=4&limit=2');
+    await call('import_video_batch',{directory:'/tmp/reel',limit:4});
+    assert.deepEqual(bodies.at(-1),{method:'POST',url:'/api/dailies/import',body:{directory:'/tmp/reel',limit:4}});
+    const choice={takeId:'take-001',projectId:'p',episodeId:'s',action:'select',expectedStatus:'candidate',expectedSelected:null};
+    await call('decide_take',choice);
+    assert.deepEqual(bodies.at(-1),{method:'POST',url:'/api/dailies/decision',body:choice});
+    await call('select_single_takes',{projectId:'p',episodeId:'s',takeIds:['take-002']});
+    assert.equal(paths.at(-1),'POST /api/dailies/singles');
+    await call('quick_build_timeline',{compact:true});
+    assert.equal(paths.at(-1),'POST /api/timeline/quick-build?compact=1');
     await call('inspect_shot',{shotId:'shot-003',view:'summary'});
     assert.equal(paths.at(-1),'GET /api/shots/shot-003?view=summary');
     await call('get_canvas_graph',{view:'summary',lane:'shots',offset:1,limit:3});

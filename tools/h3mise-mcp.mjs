@@ -776,6 +776,40 @@ const tools = [
 
   // --- Review and selection -------------------------------------------------
   {
+    name: 'import_video_batch',
+    description: 'Preview external video groups by default. Pass one absolute directory (shallow, page with nextOffset) or up to 12 items. Auto strips explicit take/version suffixes. To add candidates pass apply=true with projectId and episodeId from preview. Explicit shotId attaches to an existing shot, group overrides inferred title. Exact repeats skip. Local only.',
+    inputSchema: objectSchema({
+      directory:{type:'string'},items:{type:'array',minItems:1,maxItems:12,items:objectSchema({
+        path:{type:'string'},group:{type:'string'},shotId:{type:'string'},
+      },['path'])},
+      mode:{enum:['auto','folder','file']},apply:{type:'boolean'},projectId:{type:'string'},episodeId:{type:'string'},
+      offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:12},
+    }),
+    annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:true,openWorldHint:false},
+  },
+  {
+    name: 'inspect_dailies',
+    description: 'Page shot groups, then pass shotId for versions. Six rows by default. No video, poster or prompt payload. Use prepare_take_review for one specific version.',
+    inputSchema: objectSchema({shotId:{type:'string'},filter:{enum:['all','pending','selected','imported']},
+      search:{type:'string'},offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:12}}),
+    annotations:{readOnlyHint:true,openWorldHint:false},
+  },
+  {
+    name: 'select_single_takes',
+    description:'Select up to 24 explicit single IDs returned by inspect_dailies. Only accepts imported single-candidate shots with no other versions. Entire page fails on stale input. Returns one undo changeSetId.',
+    inputSchema:objectSchema({projectId:{type:'string'},episodeId:{type:'string'},takeIds:{type:'array',items:{type:'string'},minItems:1,maxItems:24}},['projectId','episodeId','takeIds']),
+    annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},
+  },
+  {
+    name: 'decide_take',
+    description: 'Select a take, reject a candidate or restore it. Pass current projectId/episodeId, expectedSelected (ID or null) and expectedStatus from inspect_dailies. Replacing a selection relinks all its cuts and requires allowReplace. Undo with undo_change_set.',
+    inputSchema: objectSchema({projectId:{type:'string'},episodeId:{type:'string'},takeId:{type:'string'},
+      action:{enum:['select','reject','restore']},expectedSelected:{type:['string','null']},
+      expectedStatus:{enum:['selected','candidate','rejected']},allowReplace:{type:'boolean'}},
+      ['projectId','episodeId','takeId','action','expectedSelected','expectedStatus']),
+    annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},
+  },
+  {
     name: 'list_review_queue',
     description: 'Compact candidate-Take worklist grouped for review (shot order, take ids, poster/video URLs, recorded verdicts/change requests). Equivalent to cockpit sections=reviewQueue,shots. Open media with prepare_take_review before creative judgment.',
     inputSchema: objectSchema(),
@@ -920,8 +954,8 @@ const tools = [
   },
   {
     name: 'quick_build_timeline',
-    description: 'Append every selected Take that is missing from the timeline in Shot order. Existing clips, trims, transitions and audio are untouched. The fast path after batch Take selection.',
-    inputSchema: objectSchema(),
+    description: 'Append every selected Take that is missing from the timeline in Shot order. Existing clips, trims, transitions and audio are untouched. Set compact=true to return counts and changeSetId only.',
+    inputSchema: objectSchema({compact:{type:'boolean'},projectId:{type:'string'},episodeId:{type:'string'}}),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
@@ -1644,6 +1678,15 @@ async function callTool(name, args = {}) {
     }
 
     // --- Review/selection ---------------------------------------------------
+    case 'import_video_batch': return api('POST','/api/dailies/import',args);
+    case 'select_single_takes': return api('POST','/api/dailies/singles',args);
+    case 'decide_take': return api('POST','/api/dailies/decision',args);
+    case 'inspect_dailies': {
+      const q=new URLSearchParams();
+      if(args.limit!==undefined && (!Number.isInteger(args.limit)||args.limit<1||args.limit>12)) throw Error('limit must be 1–12');
+      for(const k of ['shotId','filter','search','offset','limit'])if(args[k]!==undefined)q.set(k,String(args[k]));
+      return api('GET','/api/dailies'+(q.size?'?'+q:''));
+    }
     case 'list_review_queue': return api('GET', '/api/agent/cockpit?sections=reviewQueue,shots,stageCounts,progress');
     case 'select_take': return api('POST', `/api/takes/${encodeURIComponent(requireString(args, 'takeId'))}/select`, {});
     case 'reject_take': return api('POST', `/api/takes/${encodeURIComponent(requireString(args, 'takeId'))}/reject`, {});
@@ -1712,7 +1755,12 @@ async function callTool(name, args = {}) {
       return api('POST', apply ? '/api/timeline/replace' : '/api/timeline/preview', body);
     }
     case 'get_timeline': return api('GET', '/api/timeline');
-    case 'quick_build_timeline': return api('POST', '/api/timeline/quick-build', {});
+    case 'quick_build_timeline': {
+      const q=new URLSearchParams();
+      if(args.compact===true)q.set('compact','1');
+      for(const k of ['projectId','episodeId'])if(args[k]!==undefined)q.set(k,String(args[k]));
+      return api('POST','/api/timeline/quick-build'+(q.size?'?'+q:''),{});
+    }
     case 'add_timeline_clip': return api('POST', '/api/timeline/clips', {
       shotId: requireString(args, 'shotId'),
       takeId: requireString(args, 'takeId'),

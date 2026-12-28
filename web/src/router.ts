@@ -12,6 +12,7 @@ export const router = createRouter({
     { path: '/story', name: 'story', component: () => import('./pages/StoryPage.vue') },
     { path: '/storyboard', name: 'storyboard', component: () => import('./pages/StoryboardPage.vue') },
     { path: '/shots', name: 'shots', component: () => import('./pages/ShotsPage.vue') },
+    { path: '/shots/review', name: 'dailies', component: () => import('./pages/DailiesPage.vue') },
     { path: '/shots/:id', name: 'shot', component: () => import('./pages/ShotPage.vue') },
     { path: '/studio', name: 'studio', component: () => import('./pages/StudioPage.vue') },
     { path: '/studio/immersive', name: 'studio-immersive', component: () => import('./pages/ImmersiveStudioPage.vue') },

@@ -42,6 +42,7 @@ import * as impactMod from '../modules/impact-analysis.js';
 import * as productionPlanMod from '../modules/production-plan.js';
 import * as libraryMod from '../modules/library.js';
 import { submitRender, RenderSubmitError, expectedBatchJobsError } from '../modules/render-submission.js';
+import * as dailies from '../modules/dailies.js';
 import * as takesMod from '../modules/takes.js';
 import * as supervisor from '../modules/script-supervisor.js';
 import * as continuityMod from '../modules/continuity.js';
@@ -355,6 +356,10 @@ export function buildRoutes(services: AppServices): App {
   });
   app.post('/api/agent/changes/:id/undo', async (c) => {
     const ctx = p(c);
+    const {projectId,episodeId}=c.req.query();
+    if((projectId && projectId!==ctx.meta.id)||(episodeId && episodeId!==storyMod.activeEpisodeId(ctx))) {
+      return c.json({code:'stale',error:'stale'},409);
+    }
     const body = await c.req.json().catch(() => ({})) as { dryRun?: boolean; force?: boolean };
     const actor = changeHistoryMod.actorFromRequest(c);
     try {
@@ -1683,6 +1688,45 @@ export function buildRoutes(services: AppServices): App {
 
   // --- takes ---------------------------------------------------------------
 
+  // Browser uploads stream one file at a time. Local MCP pages use the same
+  // publisher. Collapse import notifications to avoid an event per file.
+  let importTimer:ReturnType<typeof setTimeout>|undefined;
+  const notifyImport=()=>{
+    clearTimeout(importTimer);
+    importTimer=setTimeout(()=>services.bus.emit({type:'project.updated'}),650);
+    importTimer.unref();
+  };
+  app.get('/api/dailies',c=>c.json(dailies.reviewQueue(p(c),c.req.query())));
+  app.post('/api/dailies/singles',async c=>{
+    const ctx=p(c), input=await c.req.json();
+    if(services.store.current!==ctx)throw new dailies.ReviewError('stale');
+    const result=dailies.selectSingles(ctx,input,changeHistoryMod.actorFromRequest(c));
+    services.bus.emit({type:'project.updated'});
+    return c.json(result);
+  });
+  app.post('/api/dailies/decision',async c=>{
+    const ctx=p(c), input=await c.req.json();
+    if(services.store.current!==ctx)throw new dailies.ReviewError('stale');
+    const result=dailies.decide(ctx,input,changeHistoryMod.actorFromRequest(c));
+    services.bus.emit({type:'project.updated'});
+    return c.json(result);
+  });
+  app.post('/api/dailies/file',async c=>{
+    const ctx=p(c), body=c.req.raw.body;
+    if(!body)throw new dailies.ReviewError('invalid');
+    const receipt=await dailies.importVideo(ctx,services.ffmpeg,c.req.query(),
+      ()=>Readable.fromWeb(body as import('node:stream/web').ReadableStream<Uint8Array>),
+      changeHistoryMod.actorFromRequest(c),()=>services.store.current===ctx);
+    if(receipt.status==='imported')notifyImport();
+    return c.json(receipt);
+  });
+  app.post('/api/dailies/import',async c=>{
+    const ctx=p(c);
+    const result=await dailies.localBatch(ctx,services.ffmpeg,await c.req.json(),changeHistoryMod.actorFromRequest(c),()=>services.store.current===ctx);
+    if(result.items.some(r=>r.status==='imported'))notifyImport();
+    return c.json(result);
+  });
+
   app.post('/api/shots/:id/takes/import', async (c) => {
     const ctx = p(c);
     const form = await c.req.formData();
@@ -2075,22 +2119,25 @@ export function buildRoutes(services: AppServices): App {
   });
   app.post('/api/timeline/quick-build', (c) => {
     const ctx = p(c);
-    const beforeIds = new Set(timelineMod.getTimeline(ctx).clips.map((clip) => clip.id));
-    const result = timelineMod.addMissingSelectedTakes(ctx);
-    const addedClips = result.clips.filter((clip) => !beforeIds.has(clip.id));
-    const actor = changeHistoryMod.actorFromRequest(c);
-    if (addedClips.length) {
-      changeHistoryMod.recordChangeSet(ctx, {
-        source: actor.source, actor: actor.actor, kind: 'quick_build_timeline',
-        summary: `快速组接时间线：新增 ${addedClips.length} 个片段`,
-        items: addedClips.map((clip) => ({
-          entityType: 'timelineClip', entityId: clip.id, action: 'create',
-          label: `${clip.shotId} · ${clip.takeId}`, after: clip,
-        })),
-      });
+    const {projectId,episodeId}=c.req.query();
+    if((projectId && projectId!==ctx.meta.id)||(episodeId && episodeId!==storyMod.activeEpisodeId(ctx))) {
+      return c.json({code:'stale',error:'stale'},409);
     }
-    services.bus.emit({ type: 'project.updated' });
-    return c.json(result);
+    const actor=changeHistoryMod.actorFromRequest(c);
+    const {result,changeSetId}=ctx.db.tx(()=>{
+      const beforeIds=new Set(timelineMod.getTimeline(ctx).clips.map(clip=>clip.id));
+      const result=timelineMod.addMissingSelectedTakes(ctx);
+      const addedClips=result.clips.filter(clip=>!beforeIds.has(clip.id));
+      const change=addedClips.length?changeHistoryMod.recordChangeSet(ctx,{
+        ...actor,kind:'quick_build_timeline',summary:`快速组接时间线：新增 ${addedClips.length} 个片段`,
+        items:addedClips.map(clip=>({
+          entityType:'timelineClip',entityId:clip.id,action:'create',label:clip.shotId+' · '+clip.takeId,after:clip,
+        })),
+      }):null;
+      return {result,changeSetId:change?.id??null};
+    });
+    services.bus.emit({type:'project.updated'});
+    return c.json(c.req.query('compact')==='1'?{added:result.added,total:result.clips.length,changeSetId}:result);
   });
   app.post('/api/timeline/clips', async (c) => {
     const ctx = p(c);
@@ -3002,6 +3049,10 @@ export function buildRoutes(services: AppServices): App {
   app.notFound((c) => c.json({ error: `not found: ${c.req.method} ${c.req.path}` }, 404));
 
   app.onError((err, c) => {
+    if(c.req.path.startsWith('/api/dailies') && !(err instanceof timelineMod.CutConflict || err instanceof HttpError)){
+      const code=dailies.failureCode(err);
+      return c.json({error:code,code},code==='stale'||code==='replace'?409:code==='io'?500:422);
+    }
     if (err instanceof MvError) return c.json({error:err.message,code:err.code},['stale','occupied','applied','busy'].includes(err.code)?409:422);
     if (err instanceof supervisor.ReviewConflict) return c.json({ error: err.message, code: err.reason }, err.reason === 'invalid' ? 422 : 409);
     if (err instanceof timelineMod.CutConflict) return c.json({ error: err.message, code: 'cut_conflict', reason: err.reason }, 409);

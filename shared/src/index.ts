@@ -32,3 +32,4 @@ export * from './canvas-rules.js';
 export * from './canvas-layout.js';
 export * from './shot-production.js';
 export * from './take-quality.js';
+export * from './dailies.js';

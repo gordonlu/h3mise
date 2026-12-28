@@ -166,7 +166,7 @@
 html { background: var(--bg); }
 html, body, #app { height: 100%; min-width: 1024px; margin: 0; }
 @media (max-width: 1023px) {
-  :is(html, body, #app):has(.timeline-page, .mv-page, .welcome-page, .projects-page, .hf-cold-start, .shot-room, .shot-board, .hf-studio) { min-width: 0; }
+  :is(html, body, #app):has(.timeline-page, .mv-page, .welcome-page, .projects-page, .hf-cold-start, .shot-room, .shot-board, .dailies, .hf-studio) { min-width: 0; }
 }
 
 body {

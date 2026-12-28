@@ -45,6 +45,7 @@ const ICONS: Record<string, string[]> = {
   music: ['M9 17V5l11-2v12','M9 9l11-2','M9 17a3 2.5 0 1 1-6 0 3 2.5 0 0 1 6 0','M20 15a3 2.5 0 1 1-6 0 3 2.5 0 0 1 6 0'],
   more: ['M4 12h2','M11 12h2','M18 12h2'],
   story: ['M6 3h8l4 4v14H6z', 'M14 3v4h4', 'M9 12h6', 'M9 16h6'],
+  dailies:['M3 4h18v16H3z','M3 9h18M8 4l-3 5M14 4l-3 5M20 4l-3 5','m9 14 2 2 5-5'],
   shots: ['M3 6h18v12H3z', 'M7 6v12', 'M17 6v12', 'M3 10h4', 'M3 14h4', 'M17 10h4', 'M17 14h4'],
   assets: ['M3 7h6l2 2h10v10H3z', 'M3 7V5h6l1 2'],
   timeline: ['M3 7h16', 'M3 12h20', 'M3 17h11'],
@@ -72,11 +73,11 @@ interface NavItem {
 }
 
 function shortLabel(item:NavItem) {
-  const names:Record<string,string>={studio:'room.studio',music:'room.mv',story:'nav.story',shots:'room.shots',timeline:'desk.edit',assets:'nav.assets',settings:'nav.settings'};
+  const names:Record<string,string>={dailies:'daily.short',studio:'room.studio',music:'room.mv',story:'nav.story',shots:'room.shots',timeline:'desk.edit',assets:'nav.assets',settings:'nav.settings'};
   return names[item.icon]?t(names[item.icon]!):item.label;
 }
 function isActive(to: string): boolean {
-  if (to === '/shots') return route.path === '/shots' || route.path.startsWith('/shots/');
+  if (to === '/shots') return route.path === '/shots' || (route.path.startsWith('/shots/') && route.path!=='/shots/review');
   if (to === '/assets?tab=media') return (route.path === '/assets' && route.query.tab === 'media') || route.path.endsWith('/breakdown');
   if (to === '/assets') return route.path === '/assets' && route.query.tab !== 'media';
   return route.path === to;
@@ -115,6 +116,7 @@ const sections = computed(() => [
     label: t('nav.produce'),
     items: [
       { to: '/shots', label: t('nav.shotWorkspace'), icon: 'shots', count: props.guide?.shotCount, attention: needsAttention('/shots') },
+      { to: '/shots/review', label: t('daily.title'), icon: 'dailies' },
       { to: '/timeline', label: t('nav.timelineExport'), icon: 'timeline', count: props.guide?.timelineClipCount, attention: needsAttention('/timeline') },
       { to: '/quick', label: t('nav.quickEdit'), icon: 'quick' },
     ] as NavItem[],

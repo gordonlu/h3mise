@@ -10,6 +10,12 @@ H3Mise 提供无额外依赖的本地 MCP stdio 桥接，Codex 及其他 MCP Age
 
 浏览画布用 `get_canvas_graph({view:"summary",lane:"shots",limit:6})`，只返回该列的节点摘要。compact 模式默认摘要，显式传 `view:"full"` 且不带分页参数可读完整画布。`inspect_shot({shotId,view:"summary"})` 只取基本信息、前后镜头 ID 和选片状态。`inspect_mv({view:"sections"})` 返回连续段落，镜头索引从 0 开始，包含 `from` 和 `to` 两端。分页用 `nextOffset` 作为下一次的 `offset`，每页最多 12 条。
 
+## 导入外部视频并审片
+
+1. `import_video_batch({directory:"/绝对路径",limit:6})` 默认只预览当前目录，不递归。按自然序分页，传 `offset:nextOffset`，每页至多 12 个。确认后对同页传 `apply:true` 和预览返回的 `projectId,episodeId`。也可传 `items:[{path,group},{path,shotId}]`。规则为 `mode:"auto"|"folder"|"file"`。续传时按内容去重。原视频与导入的 Take 都会保留，导入不触发生成。
+2. `inspect_dailies({filter:"pending"})` 读镜头组，`inspect_dailies({shotId})` 读版本。默认 6 条、最多 12 条。用 `prepare_take_review` 审查单条素材。调用 `decide_take({projectId,episodeId,takeId,expectedSelected,expectedStatus,action:"select"})`，其中 expectedSelected 为原选片 ID 或 null，expectedStatus 为该版本当前状态。换掉已选片要明确传 `allowReplace:true`，关联片段同步换片。排除或恢复用 `reject`、`restore`。
+3. `select_single_takes({projectId,episodeId,takeIds})` 只接受用户确认的组内 `single` ID，最多 24 个，过期整批拒绝。`quick_build_timeline({projectId,episodeId,compact:true})` 只返回数量和撤销 ID。用 `undo_change_set({changeSetId})` 撤销选片、排除或组接。
+
 ## 一首歌生成可编辑的 MV
 
 1. 在空白单集项目中用 `import_media_path` 导入歌曲，取 ID 调用 `plan_mv({assetId,title,locale:"zh"})`。可选 concept、lyrics（起止时间 TXT、SRT、VTT、LRC 或逐行文本）、bpm、pace（slow/normal/fast）、performance（0–100）、pictures（图片 ID 数组）、portrait、vocal（完整同步干声分轨）。用 `wait_background_job({jobId})` 等待结束并确认状态。

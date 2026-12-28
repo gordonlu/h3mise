@@ -327,6 +327,7 @@ onMounted(load);
           <span>{{ t('pages.shots.summaryDone', { n: statusCounts.done ?? 0 }) }}</span>
         </div>
         <div class="row">
+          <button @click="router.push('/shots/review')">{{ t('daily.title') }}</button>
           <button @click="showPaste = !showPaste; showCreate = false">{{ t('workflow.shots.pasteShotList') }}</button>
           <button class="primary" @click="showCreate = !showCreate; showPaste = false">{{ t('workflow.shots.newShot') }}</button>
         </div>

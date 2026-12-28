@@ -12,6 +12,12 @@ The bridge excludes Take deletion, provider credentials, and project deletion. T
 
 Use `get_canvas_graph({view:"summary",lane:"shots",limit:6})` for a page of nodes. The compact profile defaults to summary. For the entire graph use `view:"full"` without paging or a lane. `inspect_shot({shotId,view:"summary"})` includes adjacent shot IDs and the selected take. `inspect_mv({view:"sections"})` groups consecutive sections with inclusive zero-based `from` and `to` shot indices. Pass `nextOffset` as `offset` to continue. Pages contain up to 12 rows.
 
+## Import and review external takes
+
+1. Preview one shallow directory page with `import_video_batch({directory:"/absolute/path",limit:6})`. Natural order, at most 12 files per page. Repeat the page with `apply:true` and the returned `projectId,episodeId` to import, then advance using `offset:nextOffset`. Alternatively pass `items:[{path,group},{path,shotId}]`. Modes are `auto`, `folder`, and `file`. Duplicate content in this episode is skipped. Originals and imported takes are kept. No generation runs.
+2. Use `inspect_dailies({filter:"pending"})` for groups and `inspect_dailies({shotId})` for versions (default 6, maximum 12). Use `prepare_take_review` for individual evidence. Call `decide_take({projectId,episodeId,takeId,expectedSelected,expectedStatus,action:"select"})` with the previous selection ID or null and the current take status. Replacement updates all linked cuts and requires `allowReplace:true`. Other actions are `reject` and `restore`.
+3. `select_single_takes({projectId,episodeId,takeIds})` accepts up to 24 confirmed `single` IDs. Stale input blocks the whole page. `quick_build_timeline({projectId,episodeId,compact:true})` returns counts and an undo ID. Use `undo_change_set({changeSetId})` for decisions and assembly.
+
 ## Song to editable MV
 
 1. Use a fresh, single-episode project. Call `import_media_path` for the song. Pass its ID to `plan_mv({assetId,title,locale:"en"})`. Optional fields include concept, lyrics (timed TXT, SRT, VTT, LRC or plain lines), bpm, pace (slow/normal/fast), performance (0–100), pictures (image IDs), portrait and a full aligned vocal stem ID. Use `wait_background_job({jobId})` until terminal. Analyze and build are local. Check the returned job status.

@@ -3,7 +3,7 @@
 // not already healthy; `h3mise status` never installs or starts anything.
 import { execFile, spawn } from 'node:child_process';
 import { accessSync, closeSync, constants, cpSync, existsSync, mkdirSync, openSync } from 'node:fs';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
@@ -100,7 +100,10 @@ async function doctor() {
   try { accessSync(home, constants.W_OK); add('home writable', true, home); }
   catch { add('home writable', false, `${home} (will be created on first run)`); }
   const versionOf = (bin) => new Promise((done) => {
-    execFile(bin, ['-version'], { timeout: 5000 }, (error, stdout) => done(error ? null : String(stdout).split('\n')[0]));
+    const bundled = process.platform === 'win32' && process.arch === 'x64'
+      && relative(join(ROOT, 'runtime', 'node.exe'), process.execPath) === '';
+    const exe = bundled ? join(ROOT, 'runtime', bin + '.exe') : bin;
+    execFile(exe, ['-version'], { timeout: 5000, windowsHide: true }, (error, stdout) => done(error ? null : String(stdout).split('\n')[0]));
   });
   for (const bin of ['ffmpeg', 'ffprobe']) {
     const version = await versionOf(bin);

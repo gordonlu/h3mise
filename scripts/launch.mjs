@@ -9,7 +9,7 @@ import { once } from 'node:events';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const delay = (ms) => new Promise((done) => setTimeout(done, ms));
-const say = (zh, en) => console.log(`[H3Mise] ${zh}\n         ${en}`);
+const say = (zh, en, ja) => console.log('[H3Mise] ' + [zh, en, ja].filter(Boolean).join('\n         '));
 
 export function supportsNode(version) {
   const [major, minor] = version.replace(/^v/, '').split('.').map(Number);
@@ -204,7 +204,7 @@ export async function main(args = process.argv.slice(2)) {
     }
     if (stopping || await useExisting(base, noOpen)) return;
     if (!(await portAvailable(port))) throw busy();
-    say('正在启动；缺少 Key 时会显示设置引导，也可免费体验。', 'Starting. Missing keys will show setup guidance; free exploration is available.');
+    say('正在启动 H3Mise…', 'Starting H3Mise…', 'H3Mise を起動しています…');
     // Direct child avoids orphaned pnpm.cmd / tsx wrappers on Windows.
     const entry = prebuilt ? [join(ROOT, 'server/dist/index.js')]
       : ['--import', pathToFileURL(loader).href, join(ROOT, 'server/src/index.ts')];
@@ -222,7 +222,7 @@ export async function main(args = process.argv.slice(2)) {
       const health = await inspectServer(base);
       if (health?.webReady) {
         ready = true;
-        say('启动成功。使用期间请保持此窗口打开；按 Ctrl+C 停止。', 'Ready. Keep this window open while using H3Mise; press Ctrl+C to stop.');
+        say('启动成功。请保持此窗口打开，按 Ctrl+C 停止。', 'Ready. Keep this window open while using H3Mise. Press Ctrl+C to stop.', '起動しました。この画面を開いたままにしてください。終了は Ctrl+C です。');
         openBrowser(base + landingPath(health), noOpen);
         break;
       }
@@ -245,5 +245,9 @@ export async function main(args = process.argv.slice(2)) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main().catch((error) => { console.error(`\n[H3Mise] ${error.message}\n请参阅 START_HERE.md / See START_HERE.md`); process.exitCode = 1; });
+  main().catch((error) => {
+    const guide = existsSync(join(ROOT, 'START.txt')) ? 'START.txt' : 'START_HERE.md';
+    console.error(`\n[H3Mise] ${error.message}\n请参阅 ${guide} / See ${guide} / ${guide} を参照してください`);
+    process.exitCode = 1;
+  });
 }

@@ -80,6 +80,19 @@ jobs:
       - name: Build
         run: pnpm build
 
+      - name: Check the Windows ZIP without system Node.js or FFmpeg on PATH
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $zip = node scripts/pack-desktop.mjs --windows-x64 | Select-Object -Last 1
+          if ($LASTEXITCODE -ne 0) { throw 'Windows packaging failed' }
+          $expected = (Get-Content "$zip.sha256" -Raw).Split(' ')[0]
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $expected) { throw 'Invalid ZIP checksum' }
+          $dest = Join-Path $env:RUNNER_TEMP 'H3Mise 试片'
+          Expand-Archive -LiteralPath $zip -DestinationPath $dest
+          $app = (Get-ChildItem $dest -Directory | Select-Object -First 1).FullName
+          & (Join-Path $app 'runtime/node.exe') scripts/smoke-windows.mjs $app
+
       - name: Browser reuse-library UI E2E (Linux)
         if: runner.os == 'Linux'
         run: pnpm test:e2e:library-ui

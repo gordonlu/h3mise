@@ -1,3 +1,4 @@
 start.bat text eol=crlf
+scripts/H3Mise.bat text eol=crlf
 start.sh text eol=lf
 start.command text eol=lf

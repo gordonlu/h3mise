@@ -12,10 +12,11 @@
 
 ## 下载后怎么打开？
 
-- **拿到预览包**　解压后先看 `START.txt`。桌面包已带 Node.js，文件名含 `portable` 的 ZIP 需要另装 [Node.js 22.13 或更新版本](https://nodejs.org/)。两种包启动时都不用访问 GitHub 或 npm。
+- **Windows 10/11 x64**　拿到文件名以 `win32-x64.zip` 结尾的预览包后，右键选「全部解压」，打开解压后的文件夹，双击 **`H3Mise.bat`**。Node.js、FFmpeg 和 ffprobe 都在包里。启动和体验示例无需访问 GitHub 或 npm。
+- **其他预览包**　解压后看 `START.txt`。文件名含 `portable` 的 ZIP 需要另装 [Node.js 22.13 或更新版本](https://nodejs.org/)。
 - **[从 GitHub 下载源码 ZIP](https://github.com/gordonlu/h3mise/archive/refs/heads/master.zip)**　解压并安装 Node.js 22.13 或更新版本，保留 npm。首次启动需要联网下载依赖。
 
-视频处理需要 [FFmpeg](https://ffmpeg.org/download.html)（含 `ffprobe`）。源码包和 portable 包按下面的方式启动，桌面包按 `START.txt` 中的文件名启动。
+除 Windows x64 桌面包外，视频处理需要另装 [FFmpeg](https://ffmpeg.org/download.html)（含 `ffprobe`）。源码包和 portable 包按下面的方式启动。
 
 - **Windows**　双击 `start.bat`
 - **macOS**　打开 `start.command`

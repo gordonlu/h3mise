@@ -12,10 +12,11 @@
 
 ## ダウンロードしたら
 
-- **プレビュー版**　展開して `START.txt` を開きます。デスクトップ版は Node.js を同梱しています。`portable` 版の ZIP には別途 [Node.js 22.13 以降](https://nodejs.org/)が必要です。どちらも起動時に GitHub や npm への接続は不要です。
+- **Windows 10/11 x64**　ファイル名の末尾が `win32-x64.zip` のプレビュー版を右クリックして「すべて展開」を選び、展開先の **`H3Mise.bat`** をダブルクリックします。Node.js、FFmpeg、ffprobe は同梱済みです。起動やサンプルの利用に GitHub や npm は不要です。
+- **その他のプレビュー版**　展開して `START.txt` を開きます。`portable` 版の ZIP には [Node.js 22.13 以降](https://nodejs.org/)が必要です。
 - **[GitHub からソースの ZIP をダウンロード](https://github.com/gordonlu/h3mise/archive/refs/heads/master.zip)**　展開して npm を含む Node.js 22.13 以降をインストールします。初回起動時に必要なファイルをネットから取得します。
 
-動画処理には `ffprobe` を含む [FFmpeg](https://ffmpeg.org/download.html) が必要です。ソース版と portable 版は次の方法で起動します。デスクトップ版は `START.txt` に記載のファイルを開きます。
+Windows x64 デスクトップ版以外では、動画処理に `ffprobe` を含む [FFmpeg](https://ffmpeg.org/download.html) が必要です。ソース版と portable 版は次の方法で起動します。
 
 - **Windows**　`start.bat` をダブルクリック
 - **macOS**　`start.command` を開く

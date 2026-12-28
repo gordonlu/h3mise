@@ -16,6 +16,7 @@
     "h3mise": "node scripts/h3mise.mjs",
     "build": "pnpm -r build",
     "package:desktop": "pnpm typecheck && pnpm test:agent && pnpm build && node scripts/pack-desktop.mjs",
+    "package:windows": "pnpm run package:desktop --windows-x64",
     "start": "pnpm --filter @h3mise/server start",
     "typecheck": "pnpm -r typecheck",
     "test": "node --test scripts/launch.test.mjs scripts/h3mise-cli.test.mjs && pnpm --filter @h3mise/server test",

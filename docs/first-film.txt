@@ -1,5 +1,5 @@
 中文
-完整解压到可写文件夹，按上方提示启动。视频处理需要系统安装 FFmpeg 和 ffprobe。
+完整解压到可写文件夹，按上方提示启动。
 浏览器会自动打开。保持启动窗口打开，用 Ctrl+C 停止。启动和试用示例无需 GitHub 或 npm。
 
 做短剧　点「做一部短剧」，填片名和描述，点「创建项目」。
@@ -13,7 +13,7 @@
 AI 写作和视频生成分别设置。Mock 只用于演练。真实生成前请核对费用与任务数。
 
 English
-Extract everything to a writable folder and use the launcher above. Install FFmpeg and ffprobe for video.
+Extract everything to a writable folder and use the launcher above.
 Your browser opens automatically. Leave the terminal open. Ctrl+C stops the app. Launch and demo need no GitHub or npm.
 
 Short film — Choose “Start a short film”, enter a title and description and click “Create Project”.
@@ -28,7 +28,7 @@ Import music and lyrics and, with AI connected, select
 Mock is for practice. Check the cost and job count before requesting real videos.
 
 日本語
-書き込み可能な場所にすべて展開し、上記のファイルで起動します。動画処理には FFmpeg と ffprobe が必要です。
+書き込み可能な場所にすべて展開し、上記のファイルで起動します。
 ブラウザーが開いたら端末はそのままにしてください。終了は Ctrl+C。起動とサンプルには GitHub も npm も不要です。
 
 短編ドラマ　「短編ドラマを作る」でタイトルと説明を入力し、「プロジェクトを作成」を選びます。

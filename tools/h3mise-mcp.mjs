@@ -12,6 +12,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createApiClient } from './h3mise-api.mjs';
 
+const compactProfile = process.argv.includes('--compact') ||
+  (process.env.H3MISE_MCP_PROFILE ?? '').toLowerCase() === 'compact';
 const API_BASE = (process.env.H3MISE_API_URL ?? 'http://127.0.0.1:4789').replace(/\/$/, '');
 const api = createApiClient(API_BASE, fetch, { defaultHeaders: { 'X-H3Mise-Agent-Surface': 'mcp' } });
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -1381,7 +1383,7 @@ async function callTool(name, args = {}) {
     case 'list_shots': return api('GET', '/api/shots');
     case 'get_canvas_graph': {
       const q=new URLSearchParams();
-      const compact=(process.env.H3MISE_MCP_PROFILE??'').toLowerCase()==='compact';
+      const compact=compactProfile;
       if((compact && !args.view)||args.view==='summary'||args.lane!==undefined||args.limit!==undefined||args.offset!==undefined){
         q.set('view','summary');
         for(const k of ['lane','limit','offset'])if(args[k]!==undefined)q.set(k,String(args[k]));
@@ -1915,13 +1917,12 @@ async function handle(message) {
         result(message.id, {});
         return;
       case 'tools/list': {
-        const profile = (process.env.H3MISE_MCP_PROFILE ?? 'full').toLowerCase();
         const compactNames = new Set([
           'get_production_cockpit', 'sync_project_spec', 'submit_render_batch', 'wait_render_jobs',
           'get_impact_analysis', 'remake_shots', 'run_agent_pipeline', 'wait_background_job',
           'prepare_take_review', 'h3mise_call',
         ]);
-        const listed = profile === 'compact' ? tools.filter((t) => compactNames.has(t.name)) : tools;
+        const listed = compactProfile ? tools.filter((t) => compactNames.has(t.name)) : tools;
         result(message.id, { tools: listed });
         return;
       }

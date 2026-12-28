@@ -12,10 +12,11 @@
 
 ## Open H3Mise on your computer
 
-- **Have a preview package?** Extract it and open `START.txt`. The desktop build includes Node.js. The `portable` ZIP needs [Node.js 22.13+](https://nodejs.org/) installed. Neither needs GitHub or npm to start.
+- **Windows 10/11 x64** — Right-click the preview ending in `win32-x64.zip`, choose **Extract All**, then double-click **`H3Mise.bat`** in the extracted folder. Node.js, FFmpeg and ffprobe are included. Launch and demo work without GitHub or npm.
+- **Other preview packages** — Extract and read `START.txt`. The `portable` ZIP needs [Node.js 22.13+](https://nodejs.org/) installed.
 - **[Download the source ZIP from GitHub](https://github.com/gordonlu/h3mise/archive/refs/heads/master.zip)** and extract it. Install Node.js 22.13+ with npm. The first launch downloads dependencies.
 
-Install [FFmpeg](https://ffmpeg.org/download.html) including `ffprobe` for video processing. For the source or portable ZIP, use the instructions below. For a desktop build, use the launcher named in `START.txt`.
+For packages other than the Windows x64 desktop build, install [FFmpeg](https://ffmpeg.org/download.html) including `ffprobe`. Use the following launchers for the source and portable ZIPs.
 
 - **Windows** — Double-click `start.bat`.
 - **macOS** — Open `start.command`.

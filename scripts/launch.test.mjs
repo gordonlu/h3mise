@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { fingerprint, inspectServer, landingPath, loadEnvironment, pnpmCommand, serverPort, supportsNode } from './launch.mjs';
+import { bundleWindows, windowsArchives } from './windows-bundle.mjs';
 
 function fixture(run) {
   const root = mkdtempSync(join(tmpdir(), 'h3mise launch 中文 '));
@@ -16,6 +17,17 @@ function fixture(run) {
 test('launcher enforces the Node version needed for unflagged node:sqlite', () => {
   for (const version of ['20.19.0', '22.0.0', '22.12.9']) assert.equal(supportsNode(version), false);
   for (const version of ['v22.13.0', '22.22.0', '24.0.0', '26.0.0']) assert.equal(supportsNode(version), true);
+});
+
+test('Windows packaging rejects a corrupt cached runtime before extraction', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'H3Mise ZIP '));
+  try {
+    const archive = windowsArchives[0];
+    writeFileSync(join(root, archive.url.split('/').at(-1)), 'invalid archive');
+    await assert.rejects(bundleWindows(root, root), /SHA-256 mismatch/);
+  } finally {
+    rmSync(root, {recursive:true, force:true});
+  }
 });
 
 test('env precedence matches the server without rewriting files or revealing keys', () => fixture((root) => {

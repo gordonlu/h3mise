@@ -1,9 +1,15 @@
 // Local FFmpeg service — PRD §34. All video operations stay on the local
-// machine via child_process.spawn; no bundling, no remote transcode.
+// machine via child_process.spawn. Windows desktop ships its own executables.
 
 import { spawn, execFileSync } from 'node:child_process';
 import { access, copyFile, link, mkdir, readdir, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const runtime = fileURLToPath(new URL('../../runtime/', import.meta.url));
+const bundled = process.platform === 'win32' && process.arch === 'x64'
+  && relative(join(runtime, 'node.exe'), process.execPath) === '';
+const mediaBinary = (name: 'ffmpeg' | 'ffprobe') => bundled ? join(runtime, name + '.exe') : name;
 
 // ffmpeg 5.1 renamed the vsync selector to `-fps_mode`; older builds (4.x, 5.0.x,
 // or `n4.x` tagged builds) only accept `-vsync`. Detect once and reuse the right
@@ -25,7 +31,7 @@ function fpsModeArgs(): string[] {
   if (!cachedFpsModeArgs) {
     let args = ['-fps_mode', 'vfr'];
     try {
-      const version = execFileSync('ffmpeg', ['-version'], { encoding: 'utf8', timeout: 4000 });
+      const version = execFileSync(mediaBinary('ffmpeg'), ['-version'], { encoding: 'utf8', timeout: 4000, windowsHide: true });
       args = fpsModeArgsForVersion(version);
     } catch { /* keep the modern default if probing is unavailable */ }
     cachedFpsModeArgs = args;
@@ -61,7 +67,7 @@ function errorTail(stderr: string): string {
 
 function runResult(bin: 'ffmpeg' | 'ffprobe', args: string[], inputLabel?: string, timeoutMs = 600_000): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(mediaBinary(bin), args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     const timer = setTimeout(() => {
@@ -88,7 +94,7 @@ async function run(bin: 'ffmpeg' | 'ffprobe', args: string[], inputLabel?: strin
 
 function runBuffer(bin: 'ffmpeg' | 'ffprobe', args: string[], inputLabel?: string, timeoutMs = 60_000): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(mediaBinary(bin), args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     const chunks: Buffer[] = [];
     let stderr = '';
     const timer = setTimeout(() => {
@@ -240,7 +246,7 @@ export class Ffmpeg {
       outPath,
     ];
     await new Promise<void>((resolve, reject) => {
-      const child = spawn('ffmpeg', args, { cwd: spec.lyrics ? dirname(outPath) : undefined, stdio: ['pipe', 'ignore', 'pipe'] });
+      const child = spawn(mediaBinary('ffmpeg'), args, { windowsHide: true, cwd: spec.lyrics ? dirname(outPath) : undefined, stdio: ['pipe', 'ignore', 'pipe'] });
       let stderr = '';
       let settled = false;
       let timer: ReturnType<typeof setTimeout> | null = null;

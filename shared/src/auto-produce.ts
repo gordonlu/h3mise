@@ -11,6 +11,8 @@ export interface AutoProduceSettings {
   skipCompleted: boolean;
   /** Required for every non-mock start; never persisted as a reusable permission. */
   confirmRealProvider?: boolean;
+  /** Server-created MV approval. Never populated from raw route input. */
+  mv?: { revision:string; pilot:boolean; prompts:Record<string,{id:string;stamp:string}> };
 }
 
 export interface AutoProduceShot {

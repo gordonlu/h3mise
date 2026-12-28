@@ -1,10 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { defineAsyncComponent, watch, computed, onMounted, onUnmounted, ref } from 'vue';
 import type { AutoProducePlan, AutoProduceRun, ProductionIssueCategory, ProductionIssueSeverity, ProductionOverview, RenderBatchShotStage, VideoProviderId } from '@h3mise/shared';
 import { get, post, subscribeEvents } from '../api/client';
 import { t } from '../stores/locale';
 import { usePaidAction } from '../composables/usePaidAction';
-import AgentWorkbench from '../components/AgentWorkbench.vue';
+import { expandedWorkspace } from '../stores/workspace';
+const AgentWorkbench = defineAsyncComponent(() => import('../components/AgentWorkbench.vue'));
+const agentOpen = ref(expandedWorkspace.value);
+watch(expandedWorkspace, value => { agentOpen.value = value; });
 
 const overview = ref<ProductionOverview | null>(null);
 const loading = ref(true);
@@ -180,7 +183,10 @@ onUnmounted(() => stopEvents?.());
         <article><span>{{ t('workflow.production.spent') }}</span><strong>{{ overview.summary.spentCny > 0 || !overview.summary.spentPoints ? `¥${overview.summary.spentCny.toFixed(2)}` : `${overview.summary.spentPoints} pts` }}</strong><small>{{ [overview.summary.spentCny > 0 && overview.summary.spentPoints ? `${overview.summary.spentPoints} pts` : '', overview.summary.spentCoins ? `${overview.summary.spentCoins} coins` : '', t('workflow.production.providerReported')].filter(Boolean).join(' · ') }}</small></article>
       </section>
 
-      <AgentWorkbench :provider-id="providerId" :provider-name="chosenProvider?.name" :megapixels="megapixels" @changed="load(true)" />
+    <details class="fold" :open="agentOpen" @toggle="agentOpen=($event.target as HTMLDetailsElement).open">
+      <summary data-testid="agent-toggle">{{ t('mv.agent') }}</summary>
+      <AgentWorkbench v-if="agentOpen" :provider-id="providerId" :provider-name="chosenProvider?.name" :megapixels="megapixels" @changed="load(true)" />
+    </details>
 
       <section class="next-section">
         <div class="section-title">
@@ -237,6 +243,9 @@ onUnmounted(() => stopEvents?.());
 </template>
 
 <style scoped>
+.fold { min-width:0; margin:12px 0; }
+.fold summary { cursor:pointer; padding:12px 16px; border:1px solid var(--line); border-radius:10px; background:var(--bg-2); font-weight:600; }
+.fold[open] summary { margin-bottom:12px; }
 .production-page { max-width: 1320px; margin: 0 auto; padding: 26px 28px 64px; display: grid; gap: 24px; }
 .auto-card { display: grid; grid-template-columns: minmax(300px, 1fr) minmax(360px, .9fr); gap: 24px; padding: 20px; border: 1px solid var(--line); border-top: 3px solid var(--accent); border-radius: var(--radius); background: var(--bg-2); box-shadow: var(--shadow-1); }
 .auto-copy h2 { margin: 2px 0 8px; font-size: 24px; }.auto-copy > p:not(.eyebrow) { max-width: 660px; margin: 0; color: var(--text-2); line-height: 1.7; }.prep-note { margin-top: 10px !important; color: var(--accent-text) !important; font-size: 12px; }

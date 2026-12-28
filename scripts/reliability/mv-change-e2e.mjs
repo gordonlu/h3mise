@@ -251,11 +251,38 @@ async function main() {
       const prev = newestCandidate.get(t.shotId);
       if (!prev || t.takeId > prev) newestCandidate.set(t.shotId, t.takeId);
     }
+    const originalOrder = timeline.clips.map(c => c.id);
+    const joins = await mcp.call('list_continuity_joins', {});
+    check('continuity is paged in timeline order', joins.total === WAVE - 1 && joins.items.length === 6 && JSON.stringify(joins).length < 2000);
+    const joinTarget = { clipId: joins.items[0].clipId, version: joins.items[0].version };
+    const scan = await mcp.call('scan_continuity', joinTarget);
+    const sampled = await mcp.call('wait_background_job', { jobId:scan.jobId });
+    check('local scan samples one boundary without rendering', sampled.job.result.sampled === 1);
+    const detail = await mcp.call('inspect_continuity_join',joinTarget);
+    check('both join images are local paths', existsSync(detail.left.frame) && existsSync(detail.right.frame));
+    await mcp.call('decide_continuity',{ ...joinTarget, reviewVersion:detail.reviewVersion, note:'review A/B' });
+    check('continuity note persists', (await mcp.call('inspect_continuity_join',joinTarget)).note === 'review A/B');
+    const focusId = timeline.clips.find(c => c.shotId === shot2).id;
+    const cut = await mcp.call('inspect_cut', { clipId: focusId });
+    check('single-cut receipt stays bounded', JSON.stringify(cut).length < 1200 && !cut.prompt);
+    const edit = { clipId: cut.clipId, revision: cut.revision, takeId: newestCandidate.get(shot2) };
+    const audition = await mcp.call('preview_cut', edit);
+    const playback = await mcp.call('wait_background_job', { jobId: audition.jobId, timeoutSeconds: 30 });
+    check('B preview returns only a local proxy reference', !!playback.job.result?.absolutePath && !playback.exportRelPath);
+    check('audition leaves original edit intact', (await mcp.call('inspect_cut', { clipId: focusId })).revision === cut.revision);
+    const replacement = await mcp.call('replace_cut', edit);
+    const changed = await mcp.call('inspect_cut', { clipId: focusId });
+    check('changed take invalidates only adjacent joins', (await mcp.call('list_continuity_joins', {})).items
+      .filter((item, index) => item.version !== joins.items[index].version).length === 2);
+    check('new longer take preserves the original cut', changed.takeId === edit.takeId && changed.length === cut.length);
+    await mcp.call('undo_change_set', { changeSetId: replacement.changeSetId });
+    check('undo restores previous review', (await mcp.call('inspect_continuity_join',joinTarget)).note === 'review A/B');
+    check('undo restores original take', (await mcp.call('inspect_cut', { clipId: focusId })).takeId === cut.takeId);
     const reselect = await mcp.call('select_takes', { selections: remakeTargets.map((shotId) => ({ shotId, takeId: newestCandidate.get(shotId) })) });
     check('new takes selected for remade shots', reselect.selectedCount === 4, reselect.selectedCount);
     await mcp.call('quick_build_timeline', {});
     timeline = await mcp.call('get_timeline', {});
-    check('timeline rebuilt to 12 clips', timeline.clips.length === WAVE, timeline.clips.length);
+    check('batch preserves clip identity and order', timeline.clips.map(c => c.id).join() === originalOrder.join());
 
     phase('change history + safe undo');
     const history = await mcp.call('list_change_history', { limit: 200 });

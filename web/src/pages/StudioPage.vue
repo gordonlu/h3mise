@@ -7,6 +7,7 @@ import { useStudioStore } from '../stores/studio';
 import { useStudioUiStore, isBottomDockTab, isLeftDockTab, MEGAPIXEL_OPTIONS, INSPECTOR_DEFAULT_WIDTH } from '../stores/studioUi';
 import { useRunPlanStore } from '../stores/runPlan';
 import { useProjectStore } from '../stores/project';
+import { expandedWorkspace, toggleWorkspace } from '../stores/workspace';
 import { useRenderStore } from '../stores/render';
 import { useToastStore } from '../stores/toast';
 import { useAutoProduce } from '../composables/useAutoProduce';
@@ -76,9 +77,11 @@ const { open: openAutoProduce } = useAutoProduce();
 const navigate = useStudioNavigate();
 const { arrange } = useArrangeLayout();
 
-const showInspector = computed(() => ui.inspectorOpen && !noProject.value && !loading.value && !error.value);
+const showDocks = computed(() => !noProject.value && !loading.value && !error.value);
+const showLeft = computed(() => showDocks.value && ui.leftOpen);
+const showInspector = computed(() => showDocks.value && ui.inspectorOpen && (expandedWorkspace.value || !!store.selection.length));
 const gridColumns = computed(() =>
-  `${ui.leftOpen ? '220px ' : ''}minmax(0, 1fr)${showInspector.value ? ` ${ui.inspectorWidth}px` : ''}`,
+  `${showLeft.value ? '220px ' : ''}minmax(0, 1fr)${showInspector.value ? ` ${ui.inspectorWidth}px` : ''}`,
 );
 
 const laneSummary = computed(() => {
@@ -252,7 +255,7 @@ watch(() => route.query, () => applyDeepLink(), { deep: true });
         :class="project.current.config.default_provider === 'mock' ? 'ok' : 'info'"
         :title="`${t('pages.settings.defaultProvider')}：${activeProviderLabel}`"
       >{{ activeProviderLabel }}</RouterLink>
-      <label v-if="!noProject" class="hf-episode hf-mp" :title="t('studio.mp')">
+      <label v-if="!noProject && expandedWorkspace" class="hf-episode hf-mp" :title="t('studio.mp')">
         <span class="hf-select-face" aria-hidden="true">
           <span class="hf-select-text num">{{ ui.megapixels }} MP</span>
           <svg class="hf-select-chev" viewBox="0 0 16 16"><path d="m4 6 4 4 4-4" /></svg>
@@ -267,14 +270,15 @@ watch(() => route.query, () => applyDeepLink(), { deep: true });
           <RouterLink to="/studio/immersive" class="hf-ghost hf-immersive-entry" :title="t('studio.immersive.openHint')">
             <span class="hf-immersive-glyph" aria-hidden="true">◧</span>{{ t('studio.immersive.open') }}
           </RouterLink>
-          <RouterLink to="/studio/series" class="hf-ghost hf-link">{{ t('studio.series.open') }}</RouterLink>
+          <RouterLink v-if="expandedWorkspace" to="/studio/series" class="hf-ghost hf-link">{{ t('studio.series.open') }}</RouterLink>
           <button class="hf-ghost" :class="{ active: ui.leftOpen }" @click="ui.toggleLeft()">{{ t('studio.dock.nodes') }}</button>
-          <button class="hf-ghost" :disabled="loading || !!error" :title="t('studio.view.arrangeHint')" @click="arrange">{{ t('studio.view.arrange') }}</button>
+          <button v-if="expandedWorkspace" class="hf-ghost" :disabled="loading || !!error" :title="t('studio.view.arrangeHint')" @click="arrange">{{ t('studio.view.arrange') }}</button>
           <StudioViewMenu />
-          <button class="hf-ghost" :class="{ active: ui.inspectorOpen }" @click="ui.toggleInspector()">
+          <button v-if="expandedWorkspace || store.selection.length" class="hf-ghost" :class="{ active: ui.inspectorOpen }" @click="ui.toggleInspector()">
             {{ t('studio.inspector.title') }}
           </button>
-          <button class="hf-ghost hf-icon-ghost" :title="t('studio.reload')" :aria-label="t('studio.reload')" @click="store.load()">↻</button>
+          <button class="hf-ghost" :aria-pressed="expandedWorkspace" @click="toggleWorkspace">{{ t(expandedWorkspace?'mv.less':'mv.more') }}</button>
+          <button v-if="expandedWorkspace" class="hf-ghost hf-icon-ghost" :title="t('studio.reload')" :aria-label="t('studio.reload')" @click="store.load()">↻</button>
         </div>
         <span class="hf-divider" aria-hidden="true" />
         <button class="primary sm hf-auto-cta" :disabled="loading || !!error" @click="openAutoProduce">
@@ -286,7 +290,7 @@ watch(() => route.query, () => applyDeepLink(), { deep: true });
     <div v-if="narrow" class="hf-narrow">{{ t('studio.tooNarrow') }}</div>
 
     <div class="hf-body-row" :class="{ 'is-resizing': resizingInspector }" :style="{ gridTemplateColumns: gridColumns }">
-      <LeftDock v-if="ui.leftOpen && !noProject && !loading && !error" />
+      <LeftDock v-if="showLeft" />
       <div class="hf-canvas">
         <StudioCanvas v-if="!noProject && !loading && !error" />
         <nav v-if="!noProject && !loading && !error && !isEmpty && laneSummary.length" class="hf-lane-bar" :aria-label="t('studio.view.lanes')">
@@ -309,6 +313,7 @@ watch(() => route.query, () => applyDeepLink(), { deep: true });
               <button class="primary" :disabled="installingDemo" @click="installGoodBoy">
                 {{ installingDemo ? t('studio.noProject.installing') : t('studio.noProject.installDemo') }}
               </button>
+              <RouterLink to="/mv" class="hf-ghost">{{ t('mv.fromSong') }}</RouterLink>
               <RouterLink to="/projects" class="hf-ghost">{{ t('studio.noProject.openList') }}</RouterLink>
             </div>
           </div>
@@ -334,9 +339,9 @@ watch(() => route.query, () => applyDeepLink(), { deep: true });
                 <strong>{{ t('studio.template.shot') }}</strong>
                 <small>{{ t('studio.template.shotHint') }}</small>
               </button>
-              <button class="hf-template" disabled>
-                <strong>{{ t('studio.template.refVideo') }}</strong>
-                <small>{{ t('studio.template.soon') }}</small>
+              <button class="hf-template" @click="router.push('/mv')">
+                <strong>{{ t('mv.fromSong') }}</strong>
+                <small>{{ t('mv.startHint') }}</small>
               </button>
             </div>
           </div>

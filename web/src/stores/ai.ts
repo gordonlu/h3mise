@@ -44,6 +44,12 @@ export const useAiStore = defineStore('ai', () => {
     } catch {
       status.value = null;
     }
+    // The status count is authoritative even with no active project. Avoid
+    // polling a project-only route on the empty home screen or idle ticks.
+    if (status.value?.agent?.pending === 0) {
+      pendingRequests.value = [];
+      return;
+    }
     try {
       pendingRequests.value = await get<AiRequestSummary[]>('/api/ai/requests?status=pending');
     } catch {

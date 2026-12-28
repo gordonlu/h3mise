@@ -44,6 +44,11 @@ function entityFromRow(r: EntityRow): Entity {
   };
 }
 
+export function mvCastIds(p:ProjectContext,shotId:string):string[] {
+  const row=p.db.get<{cast_json:string}>('SELECT cast_json FROM mv_cuts WHERE shot_id=?',[shotId]);
+  return row?jget<string[]>(row.cast_json,[]):[];
+}
+
 export function listEntities(p: ProjectContext, kind?: EntityKind): Entity[] {
   const rows = kind
     ? p.db.all<EntityRow>('SELECT * FROM entities WHERE kind = ? ORDER BY name', [kind])
@@ -59,7 +64,7 @@ export function getEntity(p: ProjectContext, id: string): Entity {
 
 /** Null-safe read for legacy/dangling shot references (defense in depth —
  * deleteEntity clears them, but older databases may still hold stale ids). */
-function tryGetEntity(p: ProjectContext, id: string): Entity | null {
+export function tryGetEntity(p: ProjectContext, id: string): Entity | null {
   const r = p.db.get<EntityRow>('SELECT * FROM entities WHERE id = ?', [id]);
   return r ? entityFromRow(r) : null;
 }
@@ -324,6 +329,10 @@ export function deleteMedia(p: ProjectContext, id: string): MediaAsset {
   // stray click in Assets cannot silently break bindings or Frame Bridge.
   const usage = mediaUsage(p, id);
   const parts: string[] = [];
+  if (p.db.get(`SELECT 1 FROM mv_plans WHERE asset_id=? OR json_extract(draft_json,'$.config.portrait')=?
+    OR EXISTS (SELECT 1 FROM json_each(draft_json,'$.portraits') WHERE value=?)
+    OR json_extract(draft_json,'$.config.vocal')=? OR EXISTS (SELECT 1 FROM json_each(draft_json,'$.config.pictures') WHERE value=?) LIMIT 1`,
+    [id,id,id,id,id])) parts.push('MV');
   if (usage.bindings > 0) parts.push(`${usage.bindings} 个参考绑定`);
   if (usage.entities > 0) parts.push(`${usage.entities} 个实体主图`);
   if (usage.states > 0) parts.push(`${usage.states} 个角色状态`);
@@ -483,7 +492,8 @@ export function ensureShotEntityImageBindings(
   if (mode !== 'ref2va') return { bindings: listBindings(p, shot.id), added: [] };
 
   const added: ReferenceBinding[] = [];
-  const selectedEntityIds = new Set([shot.primaryCharacterId, shot.sceneId].filter((id): id is string => Boolean(id)));
+  const cast=mvCastIds(p,shot.id);
+  const selectedEntityIds = new Set([shot.primaryCharacterId, shot.sceneId,...cast].filter((id): id is string => Boolean(id)));
   for (const binding of listBindings(p, shot.id)) {
     if (binding.sourceEntityId && !selectedEntityIds.has(binding.sourceEntityId)) deleteBinding(p, binding.id);
   }
@@ -495,6 +505,7 @@ export function ensureShotEntityImageBindings(
   );
   const selected = [
     { id: shot.primaryCharacterId, role: 'identity' as const },
+    ...cast.filter(id=>id!==shot.primaryCharacterId).map(id=>({id,role:'identity' as const})),
     { id: shot.sceneId, role: 'environment' as const },
   ];
 
@@ -505,6 +516,7 @@ export function ensureShotEntityImageBindings(
     // An explicit shot image overrides this role's entity default. Otherwise
     // a revised reference can silently be mixed with an obsolete master image.
     const explicit = current.some((binding) => !binding.sourceEntityId
+      && (cast.length<2 || item.role!=='identity' || binding.targetEntityId===item.id)
       && binding.type === 'image' && binding.roles.includes(item.role)
       && !binding.roles.includes('first_frame') && !binding.roles.includes('last_frame'));
     if (explicit) {
@@ -542,12 +554,22 @@ export function ensureShotEntityImageBindings(
       label: asset.label || `${entity.name} · 主图`,
       shotId: shot.id,
       sourceEntityId: entity.id,
+      ...(cast.includes(entity.id)?{framePolicy:'reference_only' as const,label:entity.name}:{}),
     });
     added.push(binding);
     genericAssetIds.add(asset.id);
   }
 
-  return { bindings: listBindings(p, shot.id), added };
+  const bindings=listBindings(p,shot.id);
+  if(cast.length) {
+    const position=(b:ReferenceBinding)=>{
+      const i=cast.indexOf(b.targetEntityId??b.sourceEntityId??'');
+      return i<0?cast.length:i;
+    };
+    const ordered=[...bindings].sort((a,b)=>position(a)-position(b));
+    if(ordered.some((b,i)=>b.id!==bindings[i]?.id))return {bindings:reorderBindings(p,shot.id,ordered.map(b=>b.id)),added};
+  }
+  return {bindings,added};
 }
 
 // --- Shot-driven asset requirements (PRD §11) ------------------------------

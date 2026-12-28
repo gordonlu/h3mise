@@ -9,9 +9,15 @@ export const useRenderStore = defineStore('render', () => {
   const jobs = ref<RenderJob[]>([]);
   const drawerOpen = ref(false);
   const loaded = ref(false);
+  const mvMonitoring = ref(false);
+  let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+  let refreshSeq = 0;
 
   async function refresh() {
-    jobs.value = await get<RenderJob[]>('/api/render?scope=all');
+    const seq = ++refreshSeq;
+    const result = await get<RenderJob[]>('/api/render?scope=all');
+    if (seq !== refreshSeq) return;
+    jobs.value = result;
     loaded.value = true;
   }
 
@@ -31,12 +37,16 @@ export const useRenderStore = defineStore('render', () => {
       case 'render.job.updated':
       case 'render.job.succeeded':
       case 'render.job.failed':
-        void refresh();
+        // A bulk submission can publish hundreds of events in one turn.
+        if (!refreshTimer) refreshTimer = setTimeout(() => {
+          refreshTimer = undefined;
+          void refresh();
+        }, 180);
         return true;
       default:
         return Boolean(job);
     }
   }
 
-  return { jobs, drawerOpen, loaded, refresh, findJob, onEvent };
+  return { jobs, drawerOpen, loaded, mvMonitoring, refresh, findJob, onEvent };
 });

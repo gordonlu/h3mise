@@ -612,6 +612,17 @@ watch(() => route.hash, async (hash) => {
                 prompt {{ app.inputs?.prompt?.nodeId || '—' }} · images {{ app.inputs?.refImages?.filter((slot) => slot.nodeId).length ?? 0 }} · audio {{ app.inputs?.refAudios?.filter((slot) => slot.nodeId).length ?? 0 }} · video {{ app.inputs?.refVideos?.filter((slot) => slot.nodeId).length ?? 0 }}
                 <template v-if="app.modes?.length"> · {{ app.modes.join(', ') }}</template>
               </div>
+              <label v-if="app.capabilities && app.inputs?.refAudios.some(slot=>slot.nodeId) && !app.inputs?.duration?.nodeId && app.capabilities.supportedModes.includes('ref2va')" class="field">
+                {{t('mv.syncTitle')}}
+                <select v-model="app.capabilities.audioReuse">
+                  <option :value="undefined">—</option>
+                  <option value="unknown">{{t('mv.notDeclared')}}</option>
+                  <option value="reference_only">{{t('mv.reference')}}</option>
+                  <option value="resings">{{t('mv.resings')}}</option>
+                  <option value="copy">{{t('mv.copy')}}</option>
+                </select>
+                <small>{{t('mv.official')}}</small>
+              </label>
               <div v-if="app.readiness?.some((item) => item.supported)" class="readiness">
                 <span v-for="item in app.readiness.filter((entry) => entry.supported)" :key="item.mode" class="badge" :class="item.ready ? 'ok' : 'warn'">
                   {{ item.mode }}{{ item.ready ? ' ✓' : ` 缺：${item.missing.join('、')}` }}

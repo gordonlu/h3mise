@@ -1,9 +1,32 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createPinia, setActivePinia } from 'pinia';
+import { useToastStore } from '../src/stores/toast';
 import { useStudioStore } from '../src/stores/studio';
 import { studioTranslations } from '../src/i18n/studio';
 import type { CanvasGraph, CanvasLayoutDoc } from '@h3mise/shared';
+
+test('render notifications fold by project, preserve one-shot links and keep errors independently actionable', () => {
+  setActivePinia(createPinia());
+  const store = useToastStore();
+  let opened = false;
+  const summary = (n:number) => ({text:String(n),action:()=>{opened=true;}});
+  const single = {text:'shot',actionTo:'/shots/shot-01'};
+  const id=store.grouped('render:A',single,summary);
+  assert.equal(store.toasts[0]!.actionTo,single.actionTo);
+  for(let i=1;i<37;i++)assert.equal(store.grouped('render:A',single,summary),id);
+  assert.equal(store.toasts.length,1);
+  assert.equal(store.toasts[0]!.text,'37');
+  assert.equal(store.toasts[0]!.actionTo,undefined);
+  store.toasts[0]!.action?.();
+  assert.ok(opened);
+  store.grouped('render:B',single,summary);
+  for(let i=0;i<5;i++)store.grouped('error:A',{text:'failed',kind:'err'},n=>({...summary(n),kind:'err'}));
+  assert.equal(store.toasts.length,3);
+  assert.equal(store.toasts[2]!.kind,'err');
+  assert.equal(store.toasts[2]!.count,5);
+  for(const toast of store.toasts) store.dismiss(toast.id);
+});
 
 test('viewport motion reuses node/edge projections and pinned positions', () => {
   setActivePinia(createPinia());

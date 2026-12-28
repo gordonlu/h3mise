@@ -113,7 +113,9 @@ onMounted(() => project.refreshProjects());
 
 <template>
   <div class="page">
-    <h1>{{ t('workflow.projects.projects') }}</h1>
+    <div class="spread"><h1>{{ t('workflow.projects.projects') }}</h1>
+      <RouterLink to="/mv" class="button-link">{{ t('mv.fromSong') }} →</RouterLink>
+    </div>
     <p class="muted">{{ t('workflow.projects.h3miseIsALocalDirectorWorkstationProjects') }}</p>
 
     <div class="grid create">

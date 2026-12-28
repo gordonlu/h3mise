@@ -29,9 +29,16 @@ const stringProp = (description) => ({ type: 'string', description });
 const H3_MODES = ['t2va', 'i2va', 'fl2va', 'l2va', 'ref2va', 'vref2va', 'faceswap'];
 const AI_ACTIONS = [
   'plan_shot', 'improve_camera', 'improve_performance', 'brief_to_plan', 'propose_project',
-  'reality_check', 'continuity_check', 'compile_prompt', 'diagnose_take', 'analyze_take_continuity',
+  'reality_check', 'continuity_check', 'review_join', 'write_mv', 'direct_mv', 'compile_prompt', 'diagnose_take', 'analyze_take_continuity',
   'repair_prompt', 'story_to_beats', 'beats_to_shots', 'auto_director',
 ];
+
+const cutInput = {
+  revision: stringProp('Exact inspect_cut revision. Refresh on conflict.'),
+  clipId: stringProp('Timeline clip ID.'),
+  takeId: stringProp('Alternate Take of that shot.'),
+  trimIn: { type: 'number', minimum: 0, description: 'Optional source in seconds. Keeps edit length.' },
+};
 
 const tools = [
   {
@@ -418,13 +425,14 @@ const tools = [
   },
   {
     name: 'create_revision_prompt',
-    description: 'Persist a new manual PromptVersion linked to the source Take and its observed problem. Does not render or select anything.',
+    description: 'Save a single-shot revision from inspect_cut. No render or selection. compact=true returns only the receipt.',
     inputSchema: objectSchema({
       shotId: stringProp('Shot that owns both the source Take and new prompt.'),
       text: stringProp('Complete revised prompt text.'),
       mode: { type: 'string', enum: H3_MODES },
       sourceTakeId: stringProp('Take whose observed problem motivated this revision.'),
       revisionReason: stringProp('Concrete observed problem this revision addresses.'),
+      compact: { type: 'boolean' },
       preservedAspects: { type: 'array', items: { type: 'string' }, description: 'Aspects that must remain unchanged.' },
     }, ['shotId', 'text', 'mode', 'sourceTakeId', 'revisionReason', 'preservedAspects']),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
@@ -769,7 +777,7 @@ const tools = [
   },
   {
     name: 'select_take',
-    description: 'Select one candidate Take as the Shot winner (reversible: selecting another Take demotes it). Re-selection invalidates stale timeline clips and resolves frame-bridge dependents. Does not delete anything.',
+    description: 'Select one candidate Take as the Shot winner (reversible: selecting another Take demotes it). Relinks all cuts in place or blocks if too short. Use inspect_cut and preview_cut to audition first.',
     inputSchema: objectSchema({ takeId: stringProp('Exact Take ID from list_review_queue / inspect_shot.') }, ['takeId']),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
@@ -790,6 +798,114 @@ const tools = [
   },
 
   // --- Timeline, film check, export ---------------------------------------
+  {
+    name:'mv_production',
+    description:'List eligible MV workflows or poll one run. No references or full shot list. A completed pilot returns pilotTake for explicit frame approval.',
+    inputSchema:objectSchema({runId:{type:'string'}}),annotations:{readOnlyHint:true,openWorldHint:false},
+  },
+  {
+    name:'prepare_mv_production',
+    description:'Commit reviewed MV draft and preflight the entire batch or casting pilot. No submission. Wait with wait_background_job for token, blocked, pilot, cost and expectedJobs. For approved pilot pass pilotTake and frameAt (seconds).',
+    inputSchema:objectSchema({revision:{type:'string'},providerId:{enum:['mock','runninghub']},megapixels:{type:'number'},narrativeId:{type:'string'},performanceId:{type:'string'},pilotTake:{type:'string'},frameAt:{type:'number',minimum:0}},['revision','providerId','megapixels']),
+    annotations:{readOnlyHint:false,openWorldHint:false},
+  },
+  {
+    name:'start_mv_production',
+    description:'Start exactly one preflighted MV wave. Confirm paid work with the user first. Non-mock runs require confirmPaid=true. Poll mv_production with runId. A pilot never starts the rest of the film.',
+    inputSchema:objectSchema({token:{type:'string'},expectedJobs:{type:'integer',minimum:0},confirmPaid:{type:'boolean'}},['token','expectedJobs']),
+    annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:true,idempotentHint:false},
+  },
+  {
+    name:'separate_mv_vocals',
+    description:'Extract a dry stem with installed local Demucs and local weights. Wait with wait_background_job and read new revision. No downloads.',
+    inputSchema:objectSchema({revision:{type:'string'}},['revision']),annotations:{readOnlyHint:false,openWorldHint:false},
+  },
+  {
+    name: 'plan_mv',
+    description: 'Analyze a project audio asset locally and save a new editable MV draft. Wait with wait_background_job. Revision required for replanning.',
+    inputSchema: objectSchema({
+      assetId:{type:'string'},title:{type:'string'},concept:{type:'string'},lyrics:stringProp('Timed TXT (00:03.20–00:06.80 Words), SRT, VTT, LRC or plain lines. Optional [Verse], [Chorus], [Bridge], [Intro], [Outro] headings. Missing times are estimated.'),
+      bpm:{type:'number',minimum:40,maximum:240},performance:{type:'integer',minimum:0,maximum:100},
+      pace:{enum:['slow','normal','fast']},locale:{enum:['zh','en','ja']},palette:{enum:['tide','ember','violet']},
+      portrait:stringProp('Character image asset ID'),vocal:stringProp('Aligned full dry vocal asset ID'),
+      pictures:{type:'array',items:{type:'string'},maxItems:40},captions:{type:'boolean'},revision:{type:'string'},projectId:{type:'string'},
+    },['assetId','title']),
+    annotations: { readOnlyHint:false,destructiveHint:false,openWorldHint:false },
+  },
+  {
+    name:'inspect_mv',
+    description:'MV draft, zero-based indices, five rows by default. review: timing & cast findings, pass narrativeId/performanceId for workflow slot checks. timing: proposed cut starts. checks: actual preflight grouped issue details, use code/level filters. view=script for cast and arc. Use write_mv and direct_mv through prepare_ai_action and apply_ai_result (persist=true). Continue from nextDirection until -1. No media or waveform.',
+    inputSchema:objectSchema({view:{enum:['cuts','lyrics','pictures','script','review','timing','checks']},narrativeId:{type:'string'},performanceId:{type:'string'},code:{type:'string'},level:{enum:['warning','error','info']},offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:12},details:{type:'boolean'}}),
+    annotations:{readOnlyHint:true,openWorldHint:false},
+  },
+  {
+    name:'edit_mv',
+    description:'Optional operations [{splitAt:seconds} or {mergeIndex:i}] run in order first. Then patch cuts by index (start, role, actor, coActors, section, direction, image), portraits [{actor,image}], sections [{from,to,section}] inclusive, lineEdits [{index,at,end,text}]. Set alignPhrases=true after preview. Times in seconds. Returns new revision.',
+    inputSchema:objectSchema({revision:{type:'string'},portrait:{type:'string'},vocal:{type:'string'},script:{type:'object',additionalProperties:true},operations:{type:'array',maxItems:600,items:{type:'object',properties:{splitAt:{type:'number'},mergeIndex:{type:'integer',minimum:1}},additionalProperties:false}},
+      cuts:{type:'array',items:{type:'object',additionalProperties:true}},
+      alignPhrases:{type:'boolean'},portraits:{type:'array',maxItems:4,items:{type:'object',additionalProperties:true}},sections:{type:'array',items:{type:'object',additionalProperties:true}},
+      lineEdits:{type:'array',items:{type:'object',additionalProperties:true}},captions:{type:'boolean'},palette:{enum:['tide','ember','violet']}},['revision']),
+    annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},
+  },
+  {
+    name:'build_mv',
+    description:'Commit approved draft to an empty project. shots creates beats/shots/master. local also creates local music visualization Takes and exports. No provider or AI calls. Wait with wait_background_job.',
+    inputSchema:objectSchema({revision:{type:'string'},mode:{enum:['shots','local']}},['revision','mode']),
+    annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},
+  },
+  {
+    name: 'list_continuity_joins',
+    description: 'Timeline joins with risk counts, no media or prompts. Default six rows. Pass nextOffset as offset.',
+    inputSchema: objectSchema({
+      filter: { type: 'string', enum: ['all', 'open', 'confirmed', 'ignored', 'unreviewed', 'needsAI'] },
+      offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 20 },
+    }),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+  {
+    name: 'scan_continuity',
+    description: 'Local frame checks, all current joins or one clipId + version. No AI. Wait via wait_background_job.',
+    inputSchema: objectSchema({ clipId: { type: 'string' }, version: { type: 'string' } }),
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  },
+  {
+    name: 'inspect_continuity_join',
+    description: 'One join, evidence paths and reviewVersion. For vision prepare_ai_action review_join with clipId,version,reviewVersion,locale. Apply with vision + persist.',
+    inputSchema: objectSchema({ clipId: { type: 'string' }, version: { type: 'string' } }, ['clipId','version']),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+  {
+    name: 'decide_continuity',
+    description: 'Review one finding or save a note/mark a join reviewed. Never changes cuts, renders, or the continuity ledger.',
+    inputSchema: objectSchema({
+      clipId: { type: 'string' }, version: { type: 'string' }, reviewVersion: { type: 'string' },
+      findingId: { type: 'string' }, decision: { type: 'string', enum: ['open','confirmed','ignored'] },
+      reviewed: { type: 'boolean' }, note: { type: 'string', maxLength: 400 },
+    }, ['clipId','version','reviewVersion']),
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  },
+  {
+    name: 'inspect_cut',
+    description: 'Find one cut by clipId or atSeconds (default first). Paged alternatives, maxIn=null if short. includePrompt for create_revision_prompt only.',
+    inputSchema: objectSchema({
+      clipId: { type: 'string' }, atSeconds: { type: 'number', minimum: 0 },
+      offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 12, default: 5 },
+      includePrompt: { type: 'boolean' },
+    }),
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'preview_cut',
+    description: 'Local FFmpeg preview. Omit clipId for film, include for adjacent cuts, add takeId to audition. wait_background_job returns a path.',
+    inputSchema: objectSchema(cutInput, ['revision']),
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  },
+  {
+    name: 'replace_cut',
+    description: 'Apply the reviewed take to all clips of this shot in place. trimIn affects this clip only. Returns changeSetId for undo_change_set.',
+    inputSchema: objectSchema(cutInput, ['revision', 'clipId', 'takeId']),
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  },
   {
     name: 'get_timeline',
     description: 'Read the current timeline document: ordered clips (shotId/takeId/trims/transitions/looks/audio), master audio line and updatedAt.',
@@ -839,8 +955,8 @@ const tools = [
   // --- Change history + safe undo ----------------------------------------
   {
     name: 'list_change_history',
-    description: 'List the append-only journal of agent/batch and user changes (newest first): source (agent/user), kind, summary, item counts, undoable flag and undo status. Use before undo_change_set to show the user what an agent operation changed.',
-    inputSchema: objectSchema({ limit: { type: 'integer', minimum: 1, maximum: 500 } }),
+    description: 'Recent changes, 10 summaries by default. Use get_change_set for snapshots. Explicit limit retains legacy detail unless compact=true.',
+    inputSchema: objectSchema({ limit: { type: 'integer', minimum: 1, maximum: 500 }, compact: { type: 'boolean' } }),
     annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
   {
@@ -1085,6 +1201,11 @@ async function waitBackgroundJob(args) {
     job = await api('GET', `/api/jobs/${encodeURIComponent(jobId)}`);
   }
   const terminal = job && ['done', 'failed', 'cancelled'].includes(job.status);
+  if (job?.kind === 'timeline.preview') {
+    const { id, status, progress, result, error } = job;
+    return { terminal: Boolean(terminal), timedOut: !terminal, timeoutSeconds,
+      job: { id, status, progress, result, ...(error ? { error: String(error).slice(0, 500) } : {}) } };
+  }
   return {
     job,
     terminal: Boolean(terminal),
@@ -1245,14 +1366,17 @@ async function callTool(name, args = {}) {
       mode: requireString(args, 'mode'),
       source: 'ai_compiler',
     });
-    case 'create_revision_prompt': return api('POST', `/api/shots/${encodeURIComponent(requireString(args, 'shotId'))}/prompts/raw`, {
-      text: requireString(args, 'text'),
-      mode: requireString(args, 'mode'),
-      source: 'manual',
-      sourceTakeId: requireString(args, 'sourceTakeId'),
-      revisionReason: requireString(args, 'revisionReason'),
-      preservedAspects: args.preservedAspects,
-    });
+    case 'create_revision_prompt': {
+      const prompt = await api('POST', `/api/shots/${encodeURIComponent(requireString(args, 'shotId'))}/prompts/raw`, {
+        text: requireString(args, 'text'),
+        mode: requireString(args, 'mode'),
+        source: 'manual',
+        sourceTakeId: requireString(args, 'sourceTakeId'),
+        revisionReason: requireString(args, 'revisionReason'),
+        preservedAspects: args.preservedAspects,
+      });
+      return args.compact ? { promptVersionId: prompt.id, shotId: args.shotId, sourceTakeId: args.sourceTakeId } : prompt;
+    }
     case 'review_take': return api('PATCH', `/api/takes/${encodeURIComponent(requireString(args, 'takeId'))}`, {
       ...(args.notes === undefined ? {} : { notes: args.notes }),
       review: {
@@ -1514,6 +1638,58 @@ async function callTool(name, args = {}) {
     }
 
     // --- Timeline/export ----------------------------------------------------
+    case 'mv_production': return api('GET','/api/mv/production'+(args.runId?'/'+encodeURIComponent(requireString(args,'runId')):''));
+    case 'prepare_mv_production': return api('POST','/api/mv/prepare',args);
+    case 'start_mv_production': return api('POST','/api/mv/production/start',args);
+    case 'separate_mv_vocals': return api('POST','/api/mv/separate',{revision:requireString(args,'revision')});
+    case 'plan_mv': {
+      const {revision,projectId,...config}=args;
+      return api('POST','/api/mv/analyze',{config,revision,projectId});
+    }
+    case 'inspect_mv': {
+      const q=new URLSearchParams();
+      for(const k of ['view','limit','offset','code','level','narrativeId','performanceId']) if(args[k]!==undefined) q.set(k,String(args[k]));
+      if(args.details===true)q.set('details','1');
+      if(args.view==='checks') {q.delete('view');return api('GET','/api/mv/checks?'+q);}
+      return api('GET','/api/mv/plan'+(q.size?'?'+q:''));
+    }
+    case 'edit_mv': return api('PATCH','/api/mv/plan',args);
+    case 'build_mv': {
+      if(!['local','shots'].includes(args.mode))throw new Error('mode must be local or shots');
+      return api('POST',args.mode==='local'?'/api/mv/local':'/api/mv/apply',{revision:requireString(args,'revision')});
+    }
+    case 'list_continuity_joins': {
+      const q = new URLSearchParams();
+      for (const k of ['filter', 'offset', 'limit']) if (args[k] !== undefined) q.set(k, String(args[k]));
+      return api('GET', '/api/continuity/joins' + (q.size ? '?' + q : ''));
+    }
+    case 'scan_continuity':
+    case 'inspect_continuity_join':
+    case 'decide_continuity': {
+      const target = name === 'scan_continuity' && args.clipId === undefined && args.version === undefined ? null :
+        { clipId: requireString(args, 'clipId'), version: requireString(args, 'version') };
+      if (name === 'scan_continuity') return api('POST', '/api/continuity/scan', target ?? {});
+      if (name === 'inspect_continuity_join') return api('GET', '/api/continuity/join?' + new URLSearchParams({ ...target, paths: '1' }));
+      return api('POST', '/api/continuity/decision', { ...target, reviewVersion: requireString(args, 'reviewVersion'),
+        findingId: args.findingId, decision: args.decision, reviewed: args.reviewed, note: args.note });
+    }
+    case 'inspect_cut': {
+      const query = new URLSearchParams();
+      for (const k of ['clipId', 'atSeconds', 'offset', 'limit']) {
+        if (args[k] !== undefined) query.set(k, String(args[k]));
+      }
+      if (args.includePrompt === true) query.set('includePrompt', '1');
+      return api('GET', '/api/timeline/cut' + (query.size ? '?' + query : ''));
+    }
+    case 'preview_cut':
+    case 'replace_cut': {
+      const apply = name === 'replace_cut';
+      const body = { revision: requireString(args, 'revision') };
+      if (apply || args.clipId !== undefined || args.takeId !== undefined) body.clipId = requireString(args, 'clipId');
+      if (apply || args.takeId !== undefined || args.trimIn !== undefined) body.takeId = requireString(args, 'takeId');
+      if (args.trimIn !== undefined) body.trimIn = args.trimIn;
+      return api('POST', apply ? '/api/timeline/replace' : '/api/timeline/preview', body);
+    }
     case 'get_timeline': return api('GET', '/api/timeline');
     case 'quick_build_timeline': return api('POST', '/api/timeline/quick-build', {});
     case 'add_timeline_clip': return api('POST', '/api/timeline/clips', {
@@ -1531,8 +1707,10 @@ async function callTool(name, args = {}) {
 
     // --- Change history + undo -------------------------------------------
     case 'list_change_history': {
-      const query = args.limit !== undefined ? `?limit=${encodeURIComponent(String(args.limit))}` : '';
-      return api('GET', `/api/agent/changes${query}`);
+      const compact = args.compact ?? (args.limit === undefined);
+      const query = new URLSearchParams({ limit: String(args.limit ?? 10) });
+      if (compact) query.set('compact', '1');
+      return api('GET', `/api/agent/changes?${query}`);
     }
     case 'get_change_set': return api('GET', `/api/agent/changes/${encodeURIComponent(requireString(args, 'changeSetId'))}`);
     case 'undo_change_set': return api('POST', `/api/agent/changes/${encodeURIComponent(requireString(args, 'changeSetId'))}/undo`, {
@@ -1661,7 +1839,7 @@ async function handle(message) {
           protocolVersion: message.params?.protocolVersion ?? '2025-06-18',
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: 'h3mise', version: '0.1.0' },
-          instructions: 'H3Mise is a local-first director workstation. Start every session (and every recovery after interruption) with get_production_cockpit: it returns phase, per-shot state, active jobs, the review queue, blockers and concrete nextActions with ready args; export_production_handoff writes a Markdown resume brief. For large multi-shot MVs use the batch tools instead of per-shot loops: apply_story_plan (beats+shots), bulk_update_shots, bulk_import_media, bulk_create_bindings (asset reuse), prepare_render_batch (prompts+preflight), submit_render_batch, wait_render_jobs (many jobs per bounded call), list_review_queue + select_takes, then quick_build_timeline, run_film_check, export_timeline and wait_background_job. Renders and export jobs are persistent; killing the agent waiter does not cancel server work, and a restarted server recovers jobs — resume from the cockpit, never resubmit an unknown task. Users can inspect/modify everything in the H3Mise UI; re-read the cockpit before batch selection so manual choices are preserved. Save DirectorPlans and prompts as new immutable versions; never overwrite Takes. Paid render submission requires explicit user authorization and confirmPaid=true on that exact submit call (submit_render or submit_render_batch); RunningHub batch submission also requires expectedJobs equal to the exact number about to submit. This MCP server cannot accept or reveal API keys or delete work; Take selection/rejection and local timeline export are exposed for the agent-assisted flow and remain reversible/local. RunningHub node detection is not a render and only reaches nodes_detected. Record picture and audio judgments separately. Keep the director in control.',
+          instructions: 'H3Mise is a local-first director workstation. Start every session (and every recovery after interruption) with get_production_cockpit: it returns phase, per-shot state, active jobs, the review queue, blockers and concrete nextActions with ready args; export_production_handoff writes a Markdown resume brief. For a song use plan_mv, write_mv then direct_mv with persist by page, inspect_mv, edit_mv, prepare_mv_production and start_mv_production. For large multi-shot MVs use the batch tools instead of per-shot loops: apply_story_plan (beats+shots), bulk_update_shots, bulk_import_media, bulk_create_bindings (asset reuse), prepare_render_batch (prompts+preflight), submit_render_batch, wait_render_jobs (many jobs per bounded call), list_review_queue + select_takes, then quick_build_timeline, run_film_check, export_timeline and wait_background_job. Renders and export jobs are persistent; killing the agent waiter does not cancel server work, and a restarted server recovers jobs — resume from the cockpit, never resubmit an unknown task. Users can inspect/modify everything in the H3Mise UI; re-read the cockpit before batch selection so manual choices are preserved. Save DirectorPlans and prompts as new immutable versions; never overwrite Takes. Paid render submission requires explicit user authorization and confirmPaid=true on that exact submit call (submit_render or submit_render_batch); RunningHub batch submission also requires expectedJobs equal to the exact number about to submit. This MCP server cannot accept or reveal API keys or delete work; Take selection/rejection and local timeline export are exposed for the agent-assisted flow and remain reversible/local. RunningHub node detection is not a render and only reaches nodes_detected. Record picture and audio judgments separately. Keep the director in control.',
         });
         return;
       case 'ping':

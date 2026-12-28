@@ -5,10 +5,16 @@
 import { workflowManualTranslations, workflowTranslations } from './workflow';
 import { shotTranslations } from './shot';
 import { studioTranslations } from './studio';
+import { cutTranslations } from './cut';
+import { musicTranslations } from './music';
+import { supervisorTranslations } from './supervisor';
 import { welcomeTranslations } from './welcome';
 import { productionTranslations } from './production';
 
 export const zh = {
+  cut: cutTranslations.zh,
+  mv: musicTranslations.zh,
+  supervisor: supervisorTranslations.zh,
   welcome: welcomeTranslations.zh,
   brand: { mark: 'H3', name: 'Mise' },
   nav: {
@@ -85,6 +91,7 @@ export const zh = {
     selectedTakes: '{selected} / {total} 已选片', complete: '已完成', current: '当前步骤', attention: '需要处理', upcoming: '尚未开始', aria: '制作进度',
   },
   shell: {
+    renderUpdates: '{project}渲染与选片有 {n} 条更新', renderErrors: '{project}有 {n} 个渲染任务失败', queueLink: '查看队列',
     projectList: '项目列表…', shotsCount: '{n} 个 Shot', switchedProject: '已切换到项目：{name}', switchProjectFailed: '切换项目失败：{msg}',
     renderSucceeded: '渲染成功{project}，Take 已就绪（Shot {shot}）', pickTake: '去选片', renderFailed: '渲染失败{project}（Shot {shot}）：{msg}', view: '查看', takeSelected: '已选片（Shot {shot}）', continuityCommitted: '{scope}连续性已提交（Shot {shot}）', visual: '视觉', narrative: '叙事', renderCreated: '渲染任务已创建{project}（Shot {shot}）',
     ffmpegUnavailable: 'ffmpeg 不可用，请先处理设置', systemSettings: '生成服务、AI 与 ffmpeg 设置', darkTheme: '切换到深色主题', lightTheme: '切换到浅色主题',
@@ -356,6 +363,9 @@ export const zh = {
 };
 
 export const en: typeof zh = {
+  cut: cutTranslations.en,
+  mv: musicTranslations.en,
+  supervisor: supervisorTranslations.en,
   welcome: welcomeTranslations.en,
   brand: { mark: 'H3', name: 'Mise' },
   nav: {
@@ -432,6 +442,7 @@ export const en: typeof zh = {
     selectedTakes: '{selected} / {total} selected', complete: 'Complete', current: 'Current step', attention: 'Needs attention', upcoming: 'Not started', aria: 'Production progress',
   },
   shell: {
+    renderUpdates: '{n} render and selection updates {project}', renderErrors: '{n} render jobs failed {project}', queueLink: 'View queue',
     projectList: 'Project list…', shotsCount: '{n} shots', switchedProject: 'Switched to project: {name}', switchProjectFailed: 'Could not switch projects: {msg}',
     renderSucceeded: 'Render succeeded{project}; Take ready (Shot {shot})', pickTake: 'Select Take', renderFailed: 'Render failed{project} (Shot {shot}): {msg}', view: 'View', takeSelected: 'Take selected (Shot {shot})', continuityCommitted: '{scope} continuity committed (Shot {shot})', visual: 'Visual', narrative: 'Narrative', renderCreated: 'Render task created{project} (Shot {shot})',
     ffmpegUnavailable: 'ffmpeg is unavailable; open Settings', systemSettings: 'Generation providers, AI, and ffmpeg settings', darkTheme: 'Switch to dark theme', lightTheme: 'Switch to light theme',
@@ -704,6 +715,9 @@ export const en: typeof zh = {
 
 export const ja: typeof zh = {
   ...zh,
+  cut: cutTranslations.ja,
+  mv: musicTranslations.ja,
+  supervisor: supervisorTranslations.ja,
   welcome: welcomeTranslations.ja,
   nav: {
     story: 'ストーリー', shots: 'Shot', assets: 'アセット', timeline: 'タイムライン', projects: 'プロジェクト', settings: '設定',
@@ -764,6 +778,7 @@ export const ja: typeof zh = {
     selectedTakes: '{selected} / {total} 選択済み', complete: '完了', current: '現在のステップ', attention: '要対応', upcoming: '未開始', aria: '制作進捗',
   },
   shell: {
+    renderUpdates: '{project} レンダリングと選択の更新 {n} 件', renderErrors: '{project} レンダリング失敗 {n} 件', queueLink: 'キューを表示',
     projectList: 'プロジェクト一覧…', shotsCount: '{n} Shots', switchedProject: 'プロジェクトを切り替えました：{name}', switchProjectFailed: 'プロジェクトの切り替えに失敗しました：{msg}',
     renderSucceeded: 'レンダー成功{project}、Take の準備完了（Shot {shot}）', pickTake: 'Take を選択', renderFailed: 'レンダー失敗{project}（Shot {shot}）：{msg}', view: '表示', takeSelected: 'Take を選択しました（Shot {shot}）', continuityCommitted: '{scope}の連続性を確定しました（Shot {shot}）', visual: 'ビジュアル', narrative: '物語', renderCreated: 'レンダータスクを作成しました{project}（Shot {shot}）',
     ffmpegUnavailable: 'ffmpeg を利用できません。設定を確認してください', systemSettings: '生成 Provider、AI、ffmpeg の設定', darkTheme: 'ダークテーマに切り替え', lightTheme: 'ライトテーマに切り替え',

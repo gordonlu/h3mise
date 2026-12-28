@@ -4,7 +4,8 @@
 
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { cleanupTempRoot, fakeTake, listTakes, makeProjectDetached, makeShotWithPrompt, makeStore } from './helpers.js';
 import { createEntity, ensureShotEntityImageBindings, listEntities, updateEntity } from '../src/modules/assets.js';
 import { buildCockpit, buildHandoffMarkdown } from '../src/modules/agent-cockpit.js';
@@ -367,11 +368,14 @@ test('change-history undo preserves timeline/shot invariants, restores camelCase
   assert.equal(beatUndo.status, 'reverted');
   assert.equal(listBeats(p).find((b) => b.id === beat.id)?.title, 'Opening Beat');
 
-  // 2) takeSelection:update undo invalidates timeline clips on restore and rolls back shots.status on clear.
+  // 2) takeSelection:update undo relinks timeline clips on restore and rolls back shots.status on clear.
   const { shotId, promptVersionId } = makeShotWithPrompt(p, 't2va');
   advanceTo(p, shotId, 'HAS_TAKES');
   const take1 = await fakeTake(p, shotId, promptVersionId, 'cand-1');
   const take2 = await fakeTake(p, shotId, promptVersionId, 'cand-2');
+  const path = p.resolveProjectPath(take1.localVideoPath);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, 'test');
   selectTake(p, take2.id);
   assert.equal(getShot(p, shotId).status, 'SELECTED');
   const clip = addClip(p, { shotId, takeId: take2.id });
@@ -385,7 +389,9 @@ test('change-history undo preserves timeline/shot invariants, restores camelCase
   const undoSelect = await undoChangeSet(p, selectSet.id);
   assert.equal(undoSelect.status, 'reverted');
   assert.equal(listTakes(p, shotId).find((t) => t.status === 'selected')?.id, take1.id);
-  assert.equal(getTimeline(p).clips.length, 0, 'restoring an earlier Take invalidates stale timeline clips');
+  assert.equal(getTimeline(p).clips[0]?.takeId, take1.id);
+  assert.equal(getTimeline(p).clips[0]?.look, 'warm_film');
+  removeClip(p, clip.id);
 
   // 3) timelineClip:delete undo restores full clip metadata when its Take is selected.
   selectTake(p, take2.id);
@@ -411,6 +417,8 @@ test('change-history undo preserves timeline/shot invariants, restores camelCase
     source: 'agent', kind: 'select_takes', summary: 'select take2 from none',
     items: [{ entityType: 'takeSelection', entityId: shotId, action: 'update', before: { takeId: null }, after: { takeId: take2.id } }],
   });
+  assert.equal((await undoChangeSet(p, clearSet.id, { dryRun: true })).skippedCount, 1);
+  removeClip(p, restoredClip.id);
   const undoClear = await undoChangeSet(p, clearSet.id);
   assert.equal(undoClear.status, 'reverted');
   assert.equal(getShot(p, shotId).status, 'HAS_TAKES');

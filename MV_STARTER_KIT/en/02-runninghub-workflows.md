@@ -19,7 +19,7 @@ These IDs correspond to verified Mainland China configurations; do not assume th
 2. Add an item in the RunningHub App list, enter a name and App ID, and click Save.
 3. Click "Detect nodes" for that item and verify the prompt, image, audio, duration, and size fields.
 4. Use "Preview payload" to inspect the actual mapping. Detection only reads nodes; it does not generate video.
-5. Set the narrative App as active by default; before singing, make the audio-locked item active, use `ref2va`, and check its inputs. Restore the narrative item after submission if necessary. Existing jobs run from their own request snapshots.
+5. Enable original vocal reuse only when officially supported by the audio-locked workflow. In Music video, choose both workflows. Each Shot pins its own workflowId without changing the active App.
 
 `nodes_detected` means nodes were found; `verified` means a real submission returned a task ID. Neither means the finished video or lip sync passed.
 

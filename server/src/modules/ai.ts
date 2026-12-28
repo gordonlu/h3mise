@@ -24,6 +24,8 @@ export interface DirectorInput {
   messages: DirectorMessage[];
   json?: boolean;
   temperature?: number;
+  /** Image-only evidence must not silently fall back to text or a second billed request. */
+  requireVision?: boolean;
   /** Request-level transport feedback; intentionally not serialized to the provider. */
   onVisionStatus?: (status: VisionStatus) => void;
 }
@@ -107,11 +109,13 @@ export class OpenAICompatModel implements DirectorModel {
 
   private async chat(input: DirectorInput): Promise<string> {
     const imageCount = this.imageCount(input);
+    if (input.requireVision && !imageCount) throw new Error('continuity.vision');
     try {
       const content = await this.chatOnce(input);
       input.onVisionStatus?.({ mode: imageCount > 0 ? 'multimodal' : 'text_only', imageCount });
       return content;
     } catch (first) {
+      if (input.requireVision) throw first;
       // OpenAI-compatible endpoints differ widely in multimodal support. If
       // an endpoint/model rejects image blocks (or the vision request times
       // out), retry transparently with the exact same text and no images.
@@ -179,6 +183,7 @@ export class OpenAICompatModel implements DirectorModel {
     const text = await this.chat({ ...input, json: true });
     const parsed = extractJsonValue<T>(text);
     if (parsed.ok) return parsed.value;
+    if (input.requireVision) throw new Error('continuity.invalid');
     // The model ignored the JSON instruction — retry once with a blunt order.
     const retry = await this.chat({
       ...input,

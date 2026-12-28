@@ -1,5 +1,7 @@
 # H3Mise MV Starter Kit
 
+Open Music video, import your song and lyrics and use Write full MV with AI. Choose separate story and performance workflows, provide a portrait and a dry vocal stem, and approve each preflighted batch. See below for setup and shot review.
+
 Start with a song, use H3Mise to manage the story, characters, shots, generation jobs, and review decisions, and finish an MV.
 
 Everything in this folder is Markdown and can be copied to another person on its own. You do not need the author's project, assets, or scripts; bring your own song, lyrics, character images, and RunningHub account. It is an operating guide and copyable template, not an automatic project importer or one-click generator.

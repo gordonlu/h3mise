@@ -767,6 +767,71 @@ ALTER TABLE production_plans ADD COLUMN approved_at TEXT;
 `,
 });
 
+// Observations never update the actual continuity ledger or a selected Take.
+PROJECT_MIGRATIONS.push({
+  version: 31,
+  name: 'timeline-continuity-review',
+  sql: `
+CREATE TABLE continuity_reviews (
+  version TEXT PRIMARY KEY,
+  story_id TEXT NOT NULL REFERENCES story(id) ON DELETE CASCADE,
+  left_clip TEXT NOT NULL REFERENCES timeline_clips(id) ON DELETE CASCADE,
+  right_clip TEXT NOT NULL REFERENCES timeline_clips(id) ON DELETE CASCADE,
+  frames_json TEXT,
+  ai_json TEXT,
+  decisions_json TEXT NOT NULL DEFAULT '{}',
+  note TEXT NOT NULL DEFAULT '',
+  reviewed INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX idx_continuity_review_story ON continuity_reviews(story_id, right_clip);
+`,
+});
+
+PROJECT_MIGRATIONS.push({
+  version: 32,
+  name: 'music-video-plans',
+  sql: `
+CREATE TABLE mv_plans (
+  story_id TEXT PRIMARY KEY REFERENCES story(id) ON DELETE CASCADE,
+  asset_id TEXT NOT NULL REFERENCES media_assets(id),
+  revision TEXT NOT NULL,
+  draft_json TEXT NOT NULL,
+  analysis_json TEXT NOT NULL
+);
+CREATE TABLE mv_cuts (
+  shot_id TEXT PRIMARY KEY REFERENCES shots(id) ON DELETE CASCADE,
+  story_id TEXT NOT NULL REFERENCES mv_plans(story_id) ON DELETE CASCADE,
+  seconds REAL NOT NULL,
+  local_take_id TEXT REFERENCES takes(id) ON DELETE SET NULL
+);
+CREATE INDEX idx_mv_cuts_story ON mv_cuts(story_id);
+`,
+});
+
+PROJECT_MIGRATIONS.push({
+  version: 33,
+  name: 'mv-performance-bindings',
+  sql: `
+ALTER TABLE mv_cuts ADD COLUMN performance INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE mv_cuts ADD COLUMN vocal_asset_id TEXT REFERENCES media_assets(id) ON DELETE SET NULL;
+UPDATE mv_cuts SET performance=1 WHERE shot_id IN (
+  SELECT json_extract(c.value,'$.shotId') FROM mv_plans p,json_each(p.draft_json,'$.cuts') c
+  WHERE json_extract(c.value,'$.role')='sing'
+);
+`,
+});
+
+PROJECT_MIGRATIONS.push({
+  version: 34,
+  name: 'mv-visible-cast',
+  sql: `
+ALTER TABLE mv_cuts ADD COLUMN cast_json TEXT NOT NULL DEFAULT '[]';
+UPDATE mv_cuts SET cast_json=(SELECT json_array(primary_character_id) FROM shots WHERE shots.id=mv_cuts.shot_id)
+WHERE shot_id IN (SELECT id FROM shots WHERE primary_character_id IS NOT NULL);
+`,
+});
+
 export const REGISTRY_MIGRATIONS: Migration[] = [
   {
     version: 1,

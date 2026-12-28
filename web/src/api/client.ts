@@ -57,7 +57,12 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
     data = text;
   }
   if (!res.ok) {
-    const msg = (data as { error?: string })?.error ?? `HTTP ${res.status}`;
+    const failure = data as { code?: string; reason?: string; error?: string };
+    let msg = failure?.error ?? `HTTP ${res.status}`;
+    if (failure?.code === 'cut_conflict' && typeof window !== 'undefined') {
+      const { locale, t } = await import('../stores/locale');
+      if (locale.value !== 'zh') msg = t('cut.' + (failure.reason ?? 'conflict'));
+    }
     throw new ApiError(msg, res.status, data);
   }
   return data as T;

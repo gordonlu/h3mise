@@ -37,6 +37,16 @@ Story / Audio Line → Narrative skeleton / StoryBeat → (optional Storyboard) 
   Produced end to end by an AI Agent driving H3Mise (RunningHub × MiniMax H3 + Suno). Winner of the **Rising Creator Award** in the RunningHub Creator Contest (`Gordon_MiniMax`, [Winners](https://runninghubcncreator.apps.vibex.cn/winners)).
 - **Make an MV from your own song**: the [MV Starter Kit](MV_STARTER_KIT/en/README.md) provides a step-by-step route, RunningHub narrative & audio-locked lip-sync workflows, node mappings, singing prompts, and blank templates — ready to run with your own assets and account.
 
+## Turn one song into an editable MV
+
+Open Music video at `/mv` in a fresh project. Import a song (2 seconds to 20 minutes) and optional LRC or plain lyrics. **Write full MV with AI** sends estimated tempo, energy, sections and lyrics to the project AI or attached agent. The song stays local during writing. Review the original story, cast and chapters, then edit the shots, camera and timing alongside the waveform. Up to eight shots are saved per page. Check estimated timings by ear.
+
+Choose RunningHub story and lip-sync workflows. Supply a portrait or approve a casting shot and pick a frame. Upload an aligned dry vocal stem or install Demucs and point `H3MISE_DEMUCS_REPO` to a local repository with htdemucs. No model downloads. Singing requires a detected Ref2VA app with image and audio slots, no external duration and officially supported `audioReuse=copy`. Each shot gets its own unpadded 2–14 s vocal slice. Preflight and confirm the actual task count before submission. The queue selects Takes, trims to song timing, checks the film and exports with the original mix. Review lip sync before delivery.
+
+Use Checks to review entrances, clipped endings and cast coverage. Import timed TXT (`00:03.20–00:06.80 Words`), SRT or VTT. Start-only LRC uses a dry vocal gap or the next cue to estimate endings. Audition the mix or stem two seconds on each side of the cut, preview the proposed timing and save after review. Bind each cast member’s own image and select other visible people in each shot. Check the workflow’s image capacity before production.
+
+Mock tests the pipeline. Other options include local visualization and project-only creation. More tools expands the UI. See the [MCP guide](docs/agent-mcp.md).
+
 ## Let your AI agent drive it (zero config / MCP)
 
 Send this prompt to your coding agent (Antigravity / Codex / Claude Code / Cursor / opencode…). It follows [AGENTS.md](AGENTS.md) to create the project, write the story, plan shots, and run generation — always pausing for your confirmation before any paid render:
@@ -86,6 +96,8 @@ For large 60+ shot projects over MCP, start the zero-dependency local stdio brid
 - **Cross-project Reuse Library (`/library`)**: Home-level global library to publish and copy characters, scenes, costumes, media, Prompts, and production plans into new projects as independent local copies. See [Reuse Library Guide](docs/reuse-library-guide.md).
 
 ### 5. Local finishing & delivery
+- **AI continuity**. With at least two clips, open Timeline → AI continuity → Scan film locally. Compare trimmed frame samples, character references and logged states, play through a cut, flag or ignore a finding, or audition another take. Optional vision checks require confirmation for one join or a page of up to six. Inference may incur charges. Findings require human review.
+- **Audition and replace takes in context.** In Timeline, pause Review film and choose Audition at playhead, or select a clip and choose Audition takes. Set the source in, prepare B, then switch A/B across both joins. Applying keeps every use of the shot in place with its duration, transitions, look and audio settings. Undo restores the edit. Try shot 6 of The Last Film Reel locally.
 - Non-destructive clip trimming, transitions, loudness normalization, and whitelisted picture looks (`cinematic` / `warm_film` / `bleach_bypass`).
 - Deterministic **Film Check** gate before local FFmpeg background export.
 - Pure local SQLite (`node:sqlite`) + project folders with cross-tab project locking.

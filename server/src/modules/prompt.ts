@@ -9,7 +9,7 @@ import { jget } from '../db/sqlite.js';
 import { compileDeterministic, type CompileContext } from './prompt-templates.js';
 import { latestPlan } from './director.js';
 import { getShot } from './shots.js';
-import { ensureShotEntityImageBindings, listBindings } from './assets.js';
+import { ensureShotEntityImageBindings, listBindings, tryGetEntity, mvCastIds } from './assets.js';
 import { directorStyleAiContext, directorStylePromptDirective } from './director-styles.js';
 import { getBeat, getStory } from './story.js';
 import { getShotComposer } from './shot-composer.js';
@@ -191,7 +191,42 @@ export function compilePrompt(p: ProjectContext, shotId: string, mode: H3Mode, d
     storyBeat: shot.storyBeatId ? getBeat(p, shot.storyBeatId) : null,
   };
   const audioLine = shotAudioLineContext(p, shotId);
-  const text = [compileDeterministic(ctx, mode), audioLine?.text ?? '', productionPromptDirectives(shot.production, refs)].filter(Boolean).join('\n\n');
+  const mv=p.db.get<{performance:number;vocal_asset_id:string|null}>('SELECT performance,vocal_asset_id FROM mv_cuts WHERE shot_id=?',[shotId]);
+  const performance=mode==='ref2va' && mv?.performance && mv.vocal_asset_id;
+  const pictures=refs.filter(r=>r.type==='image');
+  const members=mv?mvCastIds(p,shotId).map(id=>tryGetEntity(p,id)).filter(x=>x!=null):[];
+  const people=members.map((e,i)=>{
+    const pic=pictures.findIndex(b=>(b.targetEntityId??b.sourceEntityId)===e.id);
+    return '<Subject '+(i+1)+'> '+e.name+(pic>=0?' from <Picture '+(pic+1)+'>':'')+' '+e.description;
+  });
+  const locations=pictures.flatMap((b,i)=>b.roles.includes('environment')?['Environment from <Picture '+(i+1)+'>.']:[]);
+  const environment=[ctx.plan.environment.location && 'Location: '+ctx.plan.environment.location,
+    ctx.plan.environment.lighting && 'Lighting: '+ctx.plan.environment.lighting, ...locations].filter(Boolean).join(' ');
+  // Keep the MV direction only once and keep future chapters out of the shot.
+  const simpleMv=mv && (mode==='t2va'||mode==='ref2va') &&
+    !refs.some(b=>b.type!=='image'||b.roles.some(r=>r!=='identity'&&r!=='environment')) &&
+    pictures.every(b=>b.roles.includes('environment')||members.some(e=>e.id===(b.targetEntityId??b.sourceEntityId)));
+  const mvText=[
+    mode==='ref2va'?'subject_definitions: '+people.join('\n'):'Subject: '+(people.join('\n')||ctx.plan.subject.primarySubject),
+    'summary: '+(ctx.plan.subject.action||shot.purpose),
+    mode==='ref2va'?'retention_analysis: '+pictures.map((b,i)=>'<Picture '+(i+1)+'>: '+(b.roles.includes('identity')?'fully_preserved':'reference')+' '+b.preserve.join(', ')).join('\n'):'',
+    'detailed_description: '+[environment,'Camera: '+ctx.plan.camera.dominantBehavior,
+      'Performance: '+(ctx.plan.performance.primaryAction!==ctx.plan.subject.action?ctx.plan.performance.primaryAction:'natural, continuous motion'),
+      ctx.directorStyle,ctx.cameraPlan,ctx.shotComposer].filter(Boolean).join(' '),
+    'overall_soundscape: '+(ctx.plan.generation.audioIntent||'Natural ambience.'),
+    audioLine?.text, productionPromptDirectives(shot.production,refs),
+  ].filter(Boolean).join('\n\n');
+  const text = performance ? [
+    'subject_definitions: <Subject 1> is the singer in <Picture 1>. Keep facial identity, hair and wardrobe stable. <Audio 1> is the sole source vocal and timing reference.',
+    ...people,
+    'summary: '+ctx.plan.subject.action,
+    'retention_analysis:\n<Subject 1>: fully_preserved from <Picture 1>.\n<Audio 1>: fully_preserved, original pitch, tempo, breaths and pauses.',
+    'detailed_description: [Shot 1] Keep the mouth clearly visible and in focus throughout a continuous take. Match lip shapes, jaw movement, consonants, sustained vowels, breaths and silence to the exact source performance in <Audio 1> from its first sample. Natural restrained head movement. '+[environment,ctx.plan.camera.dominantBehavior,ctx.directorStyle,ctx.cameraPlan,ctx.shotComposer].filter(Boolean).join('. '),
+
+    audioLine?.segments.map(s=>s.text).join('\n'),
+    'overall_soundscape: Use only the complete unchanged <Audio 1>.\nnon_diegetic_music: None.',
+  ].filter(Boolean).join('\n\n') :
+    simpleMv ? mvText : [compileDeterministic(ctx, mode), audioLine?.text ?? '', productionPromptDirectives(shot.production, refs)].filter(Boolean).join('\n\n');
   return createPrompt(p, {
     shotId,
     source: 'deterministic_compiler',

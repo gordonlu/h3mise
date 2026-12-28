@@ -237,13 +237,16 @@ export function setShotAudioSegments(p: ProjectContext, shotId: string, segmentI
     lineIds.add(row.line_id);
   }
   if (lineIds.size > 1) throw new Error('one shot can only bind segments from a single audio line');
-  p.db.tx(() => {
-    p.db.run('DELETE FROM shot_audio_segments WHERE shot_id = ?', [shotId]);
-    unique.forEach((segmentId, index) => {
-      p.db.run('INSERT INTO shot_audio_segments (shot_id, segment_id, ord) VALUES (?, ?, ?)', [shotId, segmentId, index]);
-    });
-  });
+  p.db.tx(() => writeSegmentBindings(p, shotId, unique));
   return getShotAudioSegments(p, shotId);
+}
+
+/** Internal transaction helper. IDs have already been checked against a single line. */
+export function writeSegmentBindings(p: ProjectContext, shotId: string, ids: string[]) {
+  p.db.run('DELETE FROM shot_audio_segments WHERE shot_id = ?', [shotId]);
+  ids.forEach((segmentId, index) => {
+    p.db.run('INSERT INTO shot_audio_segments (shot_id, segment_id, ord) VALUES (?, ?, ?)', [shotId, segmentId, index]);
+  });
 }
 
 export interface ShotAudioLineContext {

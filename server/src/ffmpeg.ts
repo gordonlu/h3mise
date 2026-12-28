@@ -2,7 +2,7 @@
 // machine via child_process.spawn; no bundling, no remote transcode.
 
 import { spawn, execFileSync } from 'node:child_process';
-import { access, mkdir, readdir } from 'node:fs/promises';
+import { access, copyFile, link, mkdir, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 // ffmpeg 5.1 renamed the vsync selector to `-fps_mode`; older builds (4.x, 5.0.x,
@@ -34,6 +34,7 @@ function fpsModeArgs(): string[] {
 }
 
 export interface FfprobeInfo {
+  frameCount?: number;
   fps?: number | null;
   durationSeconds: number | null;
   width: number | null;
@@ -210,7 +211,7 @@ export class Ffmpeg {
    * each write copies the bytes before yielding.
    */
   async encodeRgbaStream(
-    spec: { width: number; height: number; fps: number; frameCount: number },
+    spec: { width: number; height: number; fps: number; frameCount: number; lyrics?: boolean },
     outPath: string,
     produce: (writeFrame: (rgba: Uint8Array) => Promise<void>) => Promise<void>,
   ): Promise<void> {
@@ -226,18 +227,20 @@ export class Ffmpeg {
       '-s', `${spec.width}x${spec.height}`,
       '-r', String(spec.fps),
       '-i', 'pipe:0',
+      ...(spec.lyrics ? ['-vf', 'ass=lyrics.ass'] : []),
       '-an',
       '-r', String(spec.fps),
       '-c:v', 'libx264',
       '-preset', 'veryfast',
       '-crf', '18',
       '-pix_fmt', 'yuv420p',
+      '-movie_timescale', String(Math.round(spec.fps * 1000)),
       '-movflags', '+faststart',
       '-f', 'mp4',
       outPath,
     ];
     await new Promise<void>((resolve, reject) => {
-      const child = spawn('ffmpeg', args, { stdio: ['pipe', 'ignore', 'pipe'] });
+      const child = spawn('ffmpeg', args, { cwd: spec.lyrics ? dirname(outPath) : undefined, stdio: ['pipe', 'ignore', 'pipe'] });
       let stderr = '';
       let settled = false;
       let timer: ReturnType<typeof setTimeout> | null = null;
@@ -330,6 +333,7 @@ export class Ffmpeg {
       streams?: Array<{
         codec_type?: string;
         avg_frame_rate?: string;
+        nb_frames?: string;
         width?: number;
         height?: number;
         duration?: string;
@@ -340,6 +344,7 @@ export class Ffmpeg {
     const [numerator, denominator] = (video?.avg_frame_rate ?? '').split('/').map(Number);
     const fps = denominator ? (numerator ?? 0) / denominator : 0;
     return {
+      ...(video?.nb_frames ? {frameCount:Number(video.nb_frames)} : {}),
       fps: Number.isFinite(fps) && fps > 0 ? fps : null,
       durationSeconds: json.format?.duration ? Number(json.format.duration) : video?.duration ? Number(video.duration) : null,
       width: video?.width ?? null,
@@ -376,6 +381,41 @@ export class Ffmpeg {
     return starts.map((start, index) => ({ start, end: ends[index] ?? duration })).filter((range) => range.end > range.start);
   }
 
+  /** Convert a production Take once to a common, video-only timebase.
+   * Audio is supplied by the song master at the final mux. */
+  async conformMusicTake(input:string, output:string, width:number, height:number, seconds:number) {
+    const frames=Math.ceil(seconds*24-1e-6);
+    const filter=`fps=24:round=up,scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1`;
+    await run('ffmpeg',['-nostdin','-v','error','-y','-i',input,'-map','0:v:0','-an','-vf',filter,
+      '-frames:v',String(frames),'-c:v','libx264','-preset','fast','-crf','18','-pix_fmt','yuv420p',
+      '-movie_timescale','24000',output],input);
+    if ((await this.probe(output)).frameCount!==frames) throw new Error('mv.shortTake');
+  }
+
+  async joinMusicVideos(clips:string[], work:string, output:string, durations:number[]) {
+    // Only numbered relative paths enter FFmpeg's safe concat demuxer.
+    const lines:string[]=[];
+    for (const [i,clip] of clips.entries()) {
+      const name='mv-'+i+'.mp4', target=join(work,name);
+      await link(clip,target).catch(()=>copyFile(clip,target));
+      lines.push('file '+name, 'duration '+durations[i]!.toFixed(9));
+    }
+    const list=join(work,'mv.ffconcat');
+    await writeFile(list,lines.join('\n')+'\n');
+    await run('ffmpeg',['-nostdin','-v','error','-y','-f','concat','-safe','1','-i',list,'-map','0:v:0','-c:v','copy',output],'mv');
+  }
+
+  /** Bounded mono decode for the local music editor. */
+  async musicSamples(input: string): Promise<Buffer> {
+    return runBuffer('ffmpeg', ['-nostdin','-v','error','-i',input,'-map','0:a:0','-vn','-t','1201',
+      '-ar','8000','-ac','1','-f','s16le','pipe:1'], 'song', 120_000);
+  }
+
+  async vocalSlice(input: string, output: string, start: number, duration: number): Promise<void> {
+    await run('ffmpeg', ['-nostdin','-v','error','-y','-ss',String(start),'-i',input,'-vn','-t',String(duration),
+      '-ar','44100','-ac','1','-c:a','pcm_s16le',output], 'vocal');
+  }
+
   /** Render a compact waveform PNG for an audio line. */
   async waveformImage(input: string, outPath: string, width = 1200, height = 160): Promise<void> {
     await mkdir(dirname(outPath), { recursive: true });
@@ -384,6 +424,18 @@ export class Ffmpeg {
       '-filter_complex', `showwavespic=s=${Math.max(120, Math.round(width))}x${Math.max(48, Math.round(height))}:colors=#d05a2d`,
       '-frames:v', '1', outPath,
     ], input);
+  }
+
+  /** One bounded PNG for timeline evidence. Filter list is internal only. */
+  async reviewFrame(input: string, at: number, looks: string[] = [], maxSide: 576 | 1280 = 576): Promise<Buffer> {
+    const filters = [...looks, `scale='min(${maxSide},iw)':'min(${maxSide},ih)':force_original_aspect_ratio=decrease`, 'format=rgb24'];
+    const bytes = await runBuffer('ffmpeg', [
+      '-v', 'error', '-nostdin', '-threads', '2', '-filter_threads', '1',
+      '-ss', String(Math.max(0, at)), '-i', input, '-frames:v', '1',
+      '-vf', filters.join(','), '-threads', '1', '-c:v', 'png', '-f', 'image2pipe', 'pipe:1',
+    ], input, 30000);
+    if (!bytes.length) throw new Error('no frame at trim');
+    return bytes;
   }
 
   /** Extract one frame at `at` seconds into `outPath` (jpg). */
@@ -554,7 +606,7 @@ export class Ffmpeg {
     outPath: string,
     start: number,
     end: number,
-    options?: { audio?: { volume?: number; mute?: boolean; normalize?: boolean }; ensureAudio?: boolean; videoFilters?: string[]; variableFrameRate?: boolean },
+    options?: { proxy?: boolean; audio?: { volume?: number; mute?: boolean; normalize?: boolean }; ensureAudio?: boolean; videoFilters?: string[]; variableFrameRate?: boolean },
   ): Promise<void> {
     await mkdir(dirname(outPath), { recursive: true });
     const audio = options?.audio;
@@ -596,7 +648,7 @@ export class Ffmpeg {
     }
     const videoFilters = (options?.videoFilters ?? []).map((filter) => filter.trim()).filter(Boolean);
     if (videoFilters.length) args.push('-vf', videoFilters.join(','));
-    args.push('-c:v', 'libx264', '-preset', 'fast', '-crf', '18');
+    args.push('-c:v', 'libx264', '-preset', options?.proxy ? 'veryfast' : 'fast', '-crf', options?.proxy ? '23' : '18');
     if (options?.variableFrameRate) args.push(...fpsModeArgs());
     if (keepSourceAudio && sourceHasAudio) {
       // Keep the ORIGINAL audio: default stream selection picks 0:a.
@@ -736,13 +788,15 @@ export class Ffmpeg {
     outPath: string,
     durationSeconds: number,
     options: { bgmGainDb: number; duckingEnabled: boolean; duckingGainDb: number },
+    offset = 0,
   ): Promise<void> {
     await mkdir(dirname(outPath), { recursive: true });
     const bgmGain = Math.pow(10, options.bgmGainDb / 20).toFixed(6);
     const duckRatio = Math.max(1, Math.min(20, Math.pow(10, Math.abs(options.duckingGainDb) / 20))).toFixed(3);
+    const music = offset > 0 ? `[1:a]atrim=start=${offset},asetpts=PTS-STARTPTS,` : '[1:a]';
     const filter = options.duckingEnabled
-      ? `[0:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,asplit=2[voice][side];[1:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,volume=${bgmGain}[music];[music][side]sidechaincompress=threshold=0.02:ratio=${duckRatio}:attack=20:release=300[ducked];[voice][ducked]amix=inputs=2:duration=first:normalize=0[a]`
-      : `[0:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[voice];[1:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,volume=${bgmGain}[music];[voice][music]amix=inputs=2:duration=first:normalize=0[a]`;
+      ? `[0:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,asplit=2[voice][side];${music}aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,volume=${bgmGain}[music];[music][side]sidechaincompress=threshold=0.02:ratio=${duckRatio}:attack=20:release=300[ducked];[voice][ducked]amix=inputs=2:duration=first:normalize=0[a]`
+      : `[0:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[voice];${music}aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,volume=${bgmGain}[music];[voice][music]amix=inputs=2:duration=first:normalize=0[a]`;
     await run('ffmpeg', [
       '-y', '-hide_banner', '-v', 'error', '-nostdin',
       '-i', videoPath,
@@ -770,15 +824,18 @@ export class Ffmpeg {
     const drawtext = safe
       ? `,drawtext=text='${safe}':x=(w-text_w)/2:y=(h-text_h)/2:fontsize=48:fontcolor=white:box=1:boxcolor=black@0.5:boxborderw=16`
       : '';
+    // Both sources are finite. An AAC packet boundary with -shortest can
+    // discard the final video frame (e.g. a 109-frame performance shot).
+    const frames = Math.ceil(durationSeconds * 24 - 1e-6);
     const args = (filter: string) => [
       '-y',
       '-f', 'lavfi',
-      '-i', `testsrc2=duration=${durationSeconds}:size=${size}:rate=24`,
+      '-i', `testsrc2=duration=${Math.floor(frames * 1e6 / 24)}us:size=${size}:rate=24`,
       '-f', 'lavfi',
       '-i', 'sine=frequency=440:duration=' + durationSeconds,
       '-vf', filter,
       '-c:v', 'libx264', '-preset', 'fast', '-crf', '20',
-      '-c:a', 'aac', '-shortest',
+      '-c:a', 'aac', '-movie_timescale', '24000',
       '-movflags', '+faststart',
       outPath,
     ];

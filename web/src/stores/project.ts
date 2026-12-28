@@ -4,6 +4,7 @@ import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
 import { ApiError, get, post, patch, setMediaScope } from '../api/client';
 import type { ProjectConfig, ProjectMeta, ProviderStatus } from '@h3mise/shared';
+import { t } from './locale';
 import { confirmDialog } from './confirm';
 
 interface ProjectLockedResponse {
@@ -46,11 +47,10 @@ export const useProjectStore = defineStore('project', () => {
   async function confirmProjectSwitch(error: unknown, requestedTitle: string): Promise<boolean> {
     const info = lockInfo(error);
     if (!info) throw error;
-    const currentTitle = info.currentProject?.title ?? '当前项目';
     return confirmDialog({
-      title: '当前项目还在进行',
-      message: `「${currentTitle}」正在使用中。切换到「${requestedTitle}」会让其他已打开的标签页也切换项目。`,
-      confirmLabel: '切换当前项目',
+      title: t('mv.switchTitle'),
+      message: t('mv.switchHint', { from: info.currentProject?.title ?? t('mv.project'), to: requestedTitle }),
+      confirmLabel: t('mv.switchTitle'),
     });
   }
 

@@ -4,6 +4,31 @@
 
 H3Mise は追加依存のないローカル MCP stdio ブリッジを提供します。Codex などの MCP Agent が、プロジェクト読み取り、一括同期（`sync_project_spec`）、DirectorPlan、Prompt コンパイル、Preflight、バッチレンダリング、可逆な Take 選択・タイムライン書き出しを行えます。有料レンダーにはユーザーの明示的な承認と、その呼び出しでの `confirmPaid: true`（およびバッチでは `expectedJobs`）が必要です。Mock には確認不要で利用できます。API Key の受け渡し、Take 削除、プロジェクト削除は開放されていません。`H3MISE_MCP_PROFILE=compact` を設定すると、主要 10 ツールと `h3mise_call` のみの省トークン構成になります。
 
+## 原曲から編集可能な MV を作成
+
+1. 空の単一エピソードで `import_media_path` により曲を読み込み、`plan_mv({assetId,title,locale:"ja"})` を実行します。concept、lyrics（区間付き TXT、SRT、VTT、LRC または行ごと）、bpm、pace、performance（0–100）、pictures、portrait、vocal（同期済みのフル尺ボーカル）は任意です。`wait_background_job({jobId})` で完了を確認します。
+2. `inspect_mv` は既定 5 件、最大 12 件です。nextOffset でページを進め、必要時に `view:"lyrics"` や `details:true` を使います。波形やメディアは返しません。`edit_mv({revision,cuts:[{index:2,start:9.5}],lineEdits:[{index:1,at:4.8}]})` は新しい版を返します。`operations:[{splitAt:6},{mergeIndex:3}]` は添字指定の編集より先に順番に実行します。添字は 0 始まり。各カットは 2〜15 秒、24 fps です。再構成には現行 revision が必要で手動編集が置き換わります。
+3. `prepare_ai_action` の `write_mv` に `{revision}` を渡し、曲の特徴と歌詞から物語・人物・章を作成します。確認後に `apply_ai_result` の persist を true にし、result.saved.revision を取得します。`inspect_mv({view:"script"})` で脚本のみ取得できます。`direct_mv` に `{revision,offset:nextDirection}` を渡し、最大 8 カットの index、actor（歌唱は 0）、scene、camera、direction を順に返します。新しい版で nextDirection が -1 になるまで続けます。
+4. `mv_production({})` でワークフローを確認します。`edit_mv` で portrait と vocal を指定するか、ローカル Demucs で `separate_mv_vocals({revision})` を実行します。歌唱には原音再利用に正式対応し、音声で長さを決める Ref2VA が必要です。
+
+   `inspect_mv({view:"review",code:"tail"})` で語尾の切れを確認します。code を省略すると全項目を取得できます。narrativeId と performanceId を指定すると画像枠も確認できます。`view:"timing"` で調整案を確認し、`edit_mv({revision,alignPhrases:true})` の後で再確認します。`lineEdits:[{index:3,end:18.6}]` は秒単位で終点を設定し、null で推定に戻します。`portraits:[{actor:1,image:"asset-id"}]` で人物画像を指定し、`cuts:[{index:4,actor:1,coActors:[0]}]` で人物 1 と 0 を同時に映します。空配列で名前の推定を解除できます。`sections:[{from:0,to:5,section:"intro"}]` は両端を含みます。準備後、開始前に `view:"checks"` を code と level で絞り、nextOffset でページを進めます。
+
+5. `prepare_mv_production({revision,providerId,megapixels:0.6,narrativeId,performanceId})` で登録し事前チェックします。`wait_background_job` で blocked、issues、pilot、費用、expectedJobs を確認します。費用の承認後のみ `start_mv_production({token,expectedJobs,confirmPaid:true})` を実行します。Mock は費用の確認不要です。トークンは 15 分間で 1 回限りです。`mv_production({runId})` で進捗を確認し、重複送信を避けます。
+6. pilot の場合は pilotTake を確認し、承認した frameAt（秒）と pilotTake を再チェック時に指定します。残りのカットには改めて承認が必要です。exportPath と口の同期を確認してください。`build_mv` の local と shots も引き続き利用できます。
+
+## AI スクリプターとカットの連続性
+
+- `list_continuity_joins` の既定は 6 件、最大 20 件です。filter と offset で絞り込み、変更後に再取得します。後のクリップ ID が境界を示します。`scan_continuity` は全編、または clipId と version を渡して 1 箇所をローカル検査します。`wait_background_job` で取得・再利用・失敗件数を確認できます。
+- `inspect_continuity_join` に clipId と version を渡し、画像パス、指摘、reviewVersion を取得します。これら 3 つの識別子と locale "ja" を body とし、`prepare_ai_action` の `review_join` を paths モードで実行します。全画像を確認した場合のみ `apply_ai_result` に JSON、persist true、vision の mode "multimodal" と実際の imageCount を渡してください。テキストだけでは画像の判定を保存できません。
+- `decide_continuity` に上記 3 つの識別子を渡し、findingId と decision（confirmed、ignored、open）、400 文字以内の note、または reviewed を指定します。変更後は再取得してください。確認済みの問題は再推論で削除されません。テイクや連続性台帳は変わりません。試写は `inspect_cut` から始めます。コンパクトモードでは `h3mise_call` で "continuity" を検索します。
+
+## テイクの比較と部分修正
+
+- `inspect_cut` に `atSeconds` または `clipId` を指定します。重なりは後のクリップに属します。候補は既定で 5 件、最大 12 件です。`nextOffset` を `offset` に渡します。修正時のみ `includePrompt: true` を指定します。
+- `preview_cut` に `revision` を渡すと全編、`clipId` を加えると前後のカットも確認できます。比較候補には `takeId` と任意の `trimIn` を追加します。`wait_background_job` で `job.result.absolutePath` を取得します。`offset` は全編内の開始秒、`focus` はプレビュー内の対象カットの開始秒です。
+- 確認後に同じ引数を `replace_cut` に渡します。同一ショットの全クリップを置換し、開始位置の調整は指定したクリップだけに適用します。素材不足や編集の競合時は中止します。`changeSetId` を `undo_change_set` に渡して取り消せます。
+- 修正には `create_revision_prompt` で `sourceTakeId` と `compact: true` を指定します。有料生成には事前チェックと明示的な承認が必要です。コンパクトモードでは `h3mise_call({discover:"_cut"})` で検索します。
+
 ## 起動と接続
 
 ローカル API を起動します。

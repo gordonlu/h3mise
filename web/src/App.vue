@@ -28,7 +28,12 @@ const activity = useActivityStore();
 const health = ref<{ ffmpeg: { available: boolean } } | null>(null);
 const paletteOpen = ref(false);
 const isStudio = computed(() => route.path.startsWith('/studio'));
-const compactShell = computed(() => isStudio.value || route.path === '/welcome');
+const narrow = window.matchMedia('(max-width: 900px)');
+const smallScreen = ref(narrow.matches);
+const syncWidth = () => { smallScreen.value = narrow.matches; };
+onMounted(() => narrow.addEventListener('change', syncWidth));
+onUnmounted(() => narrow.removeEventListener('change', syncWidth));
+const compactShell = computed(() => isStudio.value || route.path === '/welcome' || (['/timeline','/mv'].includes(route.path) && smallScreen.value));
 const shellColumns = computed(() => (compactShell.value ? '64px minmax(0, 1fr)' : '248px minmax(0, 1fr)'));
 const projectGuide = ref<ProjectGuideSummary | null>(null);
 let off: (() => void) | null = null;
@@ -76,21 +81,34 @@ function notify(e: AppEvent): void {
   const projectLabel = renderProjectId && !isCurrentRenderProject
     ? `（${project.projects.find((item) => item.id === renderProjectId)?.title ?? renderProjectId}）`
     : '';
+  const flow = e.type==='render.job.created' || e.type==='render.job.succeeded' || e.type==='take.selected';
+  // The MV panel already displays live progress. Keep every activity event
+  // and all failures, without covering the panel with routine updates.
+  if (flow && route.path==='/mv' && render.mvMonitoring && isCurrentRenderProject) return;
+  const notifyRender = (single: Parameters<typeof toasts.push>[0]) => {
+    const failed = single.kind === 'err';
+    const key = (failed ? 'render-error:' : 'render:') + (renderProjectId ?? project.projectId);
+    toasts.grouped(key, single, n => ({
+      kind: failed ? 'err' : 'info',
+      text: t(failed?'shell.renderErrors':'shell.renderUpdates',{n,project:projectLabel}),
+      actionLabel: t('shell.queueLink'), action: () => {render.drawerOpen = true;},
+    }));
+  };
   switch (e.type) {
     case 'render.job.succeeded':
-      toasts.push({ kind: 'ok', text: t('shell.renderSucceeded', { project: projectLabel, shot: e.shotId }), ...(isCurrentRenderProject ? { actionLabel: t('shell.pickTake'), actionTo: `/shots/${e.shotId}` } : {}) });
+      notifyRender({ kind: 'ok', text: t('shell.renderSucceeded', { project: projectLabel, shot: e.shotId }), ...(isCurrentRenderProject ? { actionLabel: t('shell.pickTake'), actionTo: `/shots/${e.shotId}` } : {}) });
       break;
     case 'render.job.failed':
-      toasts.push({ kind: 'err', text: t('shell.renderFailed', { project: projectLabel, shot: e.shotId, msg: e.error?.slice(0, 120) ?? '' }), ...(isCurrentRenderProject ? { actionLabel: t('shell.view'), actionTo: `/shots/${e.shotId}` } : {}) });
+      notifyRender({ kind: 'err', text: t('shell.renderFailed', { project: projectLabel, shot: e.shotId, msg: e.error?.slice(0, 120) ?? '' }), ...(isCurrentRenderProject ? { actionLabel: t('shell.view'), actionTo: `/shots/${e.shotId}` } : {}) });
       break;
     case 'take.selected':
-      toasts.push({ kind: 'info', text: t('shell.takeSelected', { shot: e.shotId }) });
+      notifyRender({ kind: 'info', text: t('shell.takeSelected', { shot: e.shotId }) });
       break;
     case 'continuity.committed':
       toasts.push({ kind: 'ok', text: t('shell.continuityCommitted', { scope: t(e.scope === 'visual' ? 'shell.visual' : 'shell.narrative'), shot: e.shotId }) });
       break;
     case 'render.job.created':
-      toasts.push({ kind: 'info', text: t('shell.renderCreated', { project: projectLabel, shot: e.shotId }) });
+      notifyRender({ kind: 'info', text: t('shell.renderCreated', { project: projectLabel, shot: e.shotId }) });
       break;
   }
 }
@@ -178,5 +196,6 @@ watch(() => route.path, () => {
 .main :deep(.page) { width: 100%; max-width: 1440px; margin: 0 auto; padding: 28px 36px 56px; }
 @media (max-width: 900px) {
   .main :deep(.welcome-page) { padding: 24px 16px 40px; }
+  .main :deep(.timeline-page), .main :deep(.mv-page) { padding: 14px 10px 30px; }
 }
 </style>

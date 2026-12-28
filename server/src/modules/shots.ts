@@ -441,8 +441,11 @@ export function resolvePreviousTakeFrame(p: ProjectContext, shotId: string): Sho
  * render confirmation and a fresh prompt/preflight. */
 export function resolveDependentsAfterSelection(p: ProjectContext, upstreamShotId: string): ShotRenderReadiness[] {
   const resolved: ShotRenderReadiness[] = [];
-  for (const shot of listShots(p)) {
-    if (shot.renderDependencyMode !== 'previous_take') continue;
+  const dependents = p.db.all<ShotRow>(
+    "SELECT * FROM shots WHERE story_id = ? AND render_dependency_mode = 'previous_take' ORDER BY ord",
+    [activeEpisodeId(p)],
+  );
+  for (const shot of dependents.map(shotFromRow)) {
     const active = p.db.get<{ n: number }>(
       "SELECT COUNT(*) AS n FROM render_jobs WHERE shot_id = ? AND status IN ('LOCAL_QUEUED','UPLOADING','SUBMITTING','QUEUED','RUNNING','DOWNLOADING')",
       [shot.id],

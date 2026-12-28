@@ -2,6 +2,9 @@
 // is explicit and does NOT auto-commit continuity. Frame Bridge artifacts
 // (poster / first / last frames) are generated locally on creation.
 
+import { existsSync } from 'node:fs';
+import type { ChangeItem } from './change-history.js';
+import { CutConflict, planReplacement, relinkClips, shotClips, type Slip } from './timeline.js';
 import { extname, join } from 'node:path';
 import { mkdir, unlink, writeFile } from 'node:fs/promises';
 import {
@@ -18,7 +21,7 @@ import { nextId } from '../db/ids.js';
 import type { ProjectContext } from '../project-store.js';
 import type { Ffmpeg } from '../ffmpeg.js';
 import type { EventBus } from '../events.js';
-import { advanceShotStatus, advanceTo, getShot } from './shots.js';
+import { advanceShotStatus, advanceTo, getShot, resolveDependentsAfterSelection } from './shots.js';
 import { insertMedia, mediaUsage } from './assets.js';
 import { createPrompt } from './prompt.js';
 
@@ -195,6 +198,7 @@ export async function importTake(
     provenance?: TakeProvenance;
   },
   ffmpeg: Ffmpeg,
+  localFrames?: { count:number; fps:number },
 ): Promise<Take> {
   const shot = getShot(p, input.shotId);
   const ext = importedVideoExtension(input.fileName, input.mimeType);
@@ -208,6 +212,15 @@ export async function importTake(
   try {
     const info = await ffmpeg.probe(absPath);
     duration = Number(info.durationSeconds ?? 0);
+    // Only the internal fixed-rate encoder can supply this contract. MP4's
+    // edit list reports rounded milliseconds, even when every frame exists.
+    if (localFrames) {
+      if (info.fps!==localFrames.fps || info.frameCount!==localFrames.count ||
+          Math.abs(duration-localFrames.count/localFrames.fps)>0.001) {
+        throw new Error('local encoder returned an incomplete clip');
+      }
+      duration=localFrames.count/localFrames.fps;
+    }
     if (!(duration > 0) || !(Number(info.width) > 0) || !(Number(info.height) > 0)) {
       throw new Error('imported file does not contain a readable video stream');
     }
@@ -324,30 +337,66 @@ export function updateTake(
   return getTake(p, id);
 }
 
-export function selectTake(p: ProjectContext, takeId: string, bus?: EventBus): Take {
+export interface SelectionSnapshot {
+  takeId: string | null;
+  clips: ReturnType<typeof shotClips>;
+  targetStatus: Take['status'];
+  targetRating: Take['rating'];
+}
+
+/** The caller owns the synchronous transaction, including its journal entry. */
+export function selectInTransaction(p: ProjectContext, takeId: string, options: {
+  slip?: Slip; restore?: SelectionSnapshot;
+} = {}): ChangeItem | null {
   const take = getTake(p, takeId);
-  p.db.tx(() => {
-    // Keep the three-state model: the previous selected take goes back to
-    // candidate (only explicit Reject marks rejected, P1).
-    p.db.run("UPDATE takes SET status = 'candidate' WHERE shot_id = ? AND status = 'selected'", [take.shotId]);
-    p.db.run('UPDATE takes SET status = ?, rating = COALESCE(rating, ?) WHERE id = ?', ['selected', 5, takeId]);
-  });
+  if (take.status === 'selected') return null;
   const shot = getShot(p, take.shotId);
-  if (shot.status === 'HAS_TAKES' || shot.status === 'SELECTED') {
-    advanceShotStatus(p, take.shotId, 'SELECTED');
-  } else if (shot.status === 'CONTINUITY_COMMITTED' || shot.status === 'LOCKED') {
-    // P2: the committed ACTUAL continuity cites the OLD take — after a
-    // reselect it is stale. Walk the shot back to SELECTED (the ledger keeps
-    // its immutable history) so the UI asks for a re-commit instead of
-    // claiming continuity that no longer matches the selection.
-    advanceTo(p, take.shotId, 'SELECTED');
+  const previous = listTakes(p, shot.id).find((item) => item.status === 'selected');
+  const clips = shotClips(p, shot.id);
+  const snapshot = (id: string | null, rows: typeof clips, target: Take): SelectionSnapshot => ({
+    takeId: id, clips: rows, targetStatus: target.status, targetRating: target.rating,
+  });
+  const before = snapshot(previous?.id ?? null, clips, take);
+  if (clips.length) {
+    if (!existsSync(p.resolveProjectPath(take.localVideoPath))) throw new CutConflict('目标 Take 文件缺失，已保留原剪辑。', 'missing');
+    if (clips.some((clip) => clip.takeId !== previous?.id)) throw new CutConflict('选片与时间线不一致，请先检查原片段。');
   }
-  bus?.emit({ type: 'take.selected', takeId, shotId: take.shotId });
-  return getTake(p, takeId);
+  const next = options.restore?.clips ?? planReplacement(clips, take, () => previous!.duration, options.slip);
+  if (next.length !== clips.length || next.some((c, i) => c.id !== clips[i]?.id || c.takeId !== take.id || c.shotId !== shot.id)) {
+    throw new CutConflict('时间线片段已变化，无法恢复原剪辑。');
+  }
+  if (previous) {
+    p.db.run('UPDATE takes SET status = ?, rating = ? WHERE id = ?', [
+      options.restore?.targetStatus ?? 'candidate', options.restore ? options.restore.targetRating : previous.rating, previous.id,
+    ]);
+  }
+  p.db.run("UPDATE takes SET status = 'selected', rating = COALESCE(rating, 5) WHERE id = ?", [takeId]);
+  relinkClips(p, next);
+  if (shot.status === 'HAS_TAKES' || shot.status === 'SELECTED') {
+    advanceShotStatus(p, shot.id, 'SELECTED');
+  } else if (shot.status === 'CONTINUITY_COMMITTED' || shot.status === 'LOCKED') {
+    // Actual continuity is still an immutable observation of the old Take.
+    advanceTo(p, shot.id, 'SELECTED');
+  }
+  resolveDependentsAfterSelection(p, shot.id);
+  return {
+    entityType: 'takeSelection', entityId: shot.id, action: 'update', label: `${shot.id} → ${takeId}`,
+    before, after: snapshot(takeId, shotClips(p, shot.id), getTake(p, takeId)),
+  };
+}
+
+export function selectTake(p: ProjectContext, takeId: string, bus?: EventBus): Take {
+  const changed = p.db.tx(() => selectInTransaction(p, takeId));
+  const take = getTake(p, takeId);
+  if (changed) bus?.emit({ type: 'take.selected', takeId, shotId: take.shotId });
+  return take;
 }
 
 export function rejectTake(p: ProjectContext, takeId: string): Take {
   const take = getTake(p, takeId);
+  if (take.status === 'selected' && shotClips(p, take.shotId).length) {
+    throw new CutConflict('该 Take 正在时间线上使用，请先换镜或移除片段。', 'inUse');
+  }
   p.db.run("UPDATE takes SET status = 'rejected' WHERE id = ?", [takeId]);
   const selected = p.db.get<{ id: string }>("SELECT id FROM takes WHERE shot_id = ? AND status = 'selected' LIMIT 1", [take.shotId]);
   if (!selected) {

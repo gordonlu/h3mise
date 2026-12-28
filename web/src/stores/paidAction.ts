@@ -18,7 +18,7 @@ export interface PaidActionSummary {
   aspectRatio?: string;
   megapixels?: number;
   references?: string[];
-  preflight?: { blocked: boolean; risk?: string | null } | null;
+  preflight?: { blocked: boolean; hasWarnings?: boolean; risk?: string | null } | null;
   estimatedCost?: string | null;
   taskCount?: number;
   /** When set, the dialog is a blocker: confirm is disabled and the message shows. */

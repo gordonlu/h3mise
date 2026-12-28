@@ -5,6 +5,7 @@ export const router = createRouter({
   routes: [
     { path: '/', redirect: '/studio' },
     { path: '/welcome', name: 'welcome', component: () => import('./pages/WelcomePage.vue') },
+    { path: '/mv', name: 'mv', component: () => import('./pages/MusicVideoPage.vue') },
     { path: '/projects', name: 'projects', component: () => import('./pages/ProjectsPage.vue') },
     { path: '/quick', name: 'quick', component: () => import('./pages/QuickEditPage.vue') },
     { path: '/production', name: 'production', component: () => import('./pages/ProductionPage.vue') },

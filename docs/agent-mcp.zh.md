@@ -4,6 +4,35 @@
 
 H3Mise 提供无额外依赖的本地 MCP stdio 桥接，Codex 及其他 MCP Agent 可以读取项目、处理 DirectorPlan、编译 Prompt、运行 Preflight 和管理渲染任务。真实付费渲染必须获得用户授权，并在该次 `submit_render` / `submit_render_batch` 调用中显式设置 `confirmPaid: true`；Mock 不需要付费确认。桥接不接受或返回 API Key，也不开放 Take 删除、项目删除等破坏性操作；Take 选择/拒绝与本地时间线导出已作为可逆的 Agent 辅助操作开放（与 UI 走同一套 REST 逻辑）。
 
+## 一首歌生成可编辑的 MV
+
+1. 在空白单集项目中用 `import_media_path` 导入歌曲，取 ID 调用 `plan_mv({assetId,title,locale:"zh"})`。可选 concept、lyrics（起止时间 TXT、SRT、VTT、LRC 或逐行文本）、bpm、pace（slow/normal/fast）、performance（0–100）、pictures（图片 ID 数组）、portrait、vocal（完整同步干声分轨）。用 `wait_background_job({jobId})` 等待结束并确认状态。
+2. `inspect_mv` 默认返回摘要和 5 行，最多 12 行。用 nextOffset 翻页，按需传 `view:"lyrics"` 或 `details:true`。不传媒体、完整工程或波形。`edit_mv({revision,cuts:[{index:2,start:9.5}],lineEdits:[{index:1,at:4.8}]})` 返回新版本。可选 `operations:[{splitAt:6},{mergeIndex:3}]` 先按顺序分镜或并入前镜，再按新索引修改。索引从 0 开始，每镜 2–15 秒，起点对齐到 24 fps。重排需传当前 revision，会覆盖草稿修改。
+3. 用 `prepare_ai_action` 的 `write_mv`（body 为 `{revision}`）获取歌曲摘要和歌词片段，按返回格式设计剧情、人物与章节。用 `apply_ai_result` 写入经审阅的结果，传 `persist:true`，从 `result.saved.revision` 读取新版本。`inspect_mv({view:"script"})` 单独读剧本。对 `direct_mv` 传 `{revision,offset:nextDirection}`，每次原序返回最多 8 镜的 index、actor、scene、camera、direction，演唱的 actor 固定为 0。逐批更新版本，直到 nextDirection 为 -1。
+4. `mv_production({})` 查看可用工作流和最近任务。用 `edit_mv` 绑定 portrait、vocal（同步干声），或 `separate_mv_vocals({revision})` 使用已安装的本地 Demucs。演唱需已检测的 Ref2VA 图像和音频输入，官方支持且已声明 audioReuse 为 copy，时长由切片决定。
+
+   用 `inspect_mv({view:"review",code:"tail"})` 看句尾越界，去掉 code 可查所有问题。可指定 narrativeId 和 performanceId 核对图片槽位。`view:"timing"` 只预览切点。按 nextOffset 翻页，确认后用 `edit_mv({revision,alignPhrases:true})` 试排，再复查。原始句尾以秒记录，`lineEdits:[{index:3,end:18.6}]` 可以校准，null 恢复估计。`portraits:[{actor:1,image:"asset-id"}]` 绑定单独的人物图。`cuts:[{index:4,actor:1,coActors:[0]}]` 表示第 5 镜人物 1 为主，人物 0 同框。空数组关闭姓名推断。`sections:[{from:0,to:5,section:"intro"}]` 含两端。准备完成后，提交前用 `view:"checks"` 按 code 和 level 分页读取本次预检。
+
+5. `prepare_mv_production({revision,providerId,megapixels:0.6,narrativeId,performanceId})` 写入正式工程并预检。使用工作流 ID。用 `wait_background_job` 读取 token、expectedJobs、pilot、blocked、issues 及费用估计。预检通过且用户确认费用后才调用 `start_mv_production({token,expectedJobs,confirmPaid:true})`。Mock 无需付费确认。令牌限本次、15 分钟有效。重连先读 `mv_production({runId})`，禁止盲目重提。
+6. 若 pilot 为真，先审看 pilotTake。再次预检时传 pilotTake 和已批准的 frameAt（秒），对剩余任务另行确认。最终用 `mv_production` 获取 exportPath，逐段审查口型。离线可视化与仅写工程仍可用 `build_mv` 的 local 和 shots。
+
+## AI 场记与跨镜头连续性
+
+1. `list_continuity_joins` 以时间线上的后一个片段 ID 定位切点。默认 6 条，最多 20 条。使用 `filter`（all/open/confirmed/ignored/unreviewed/needsAI）和 `offset: nextOffset` 分页。决策会改变筛选结果，写入后从第一页刷新。
+2. `scan_continuity({})` 在本机检查当前集全部切点，或传单个 `{clipId,version}`。用 `wait_background_job` 读取 sampled、cached、failed 计数。该操作只调用本地 FFmpeg。图片比较使用裁切后、叠化前的画面，已应用画面风格。缺帧不能算通过。
+3. 用 `inspect_continuity_join({clipId,version})` 读取单处的画面路径、疑点和 `reviewVersion`。以这三个字段和 `locale:"zh"` 作为 body 调用 `prepare_ai_action`，action 为 `review_join`。使用默认 paths 模式，只看这两幅画面和附带的角色参考图。按照返回的 JSON 约束回答，证据不足时标记 uncertain。实际读取全部图片后，用 `apply_ai_result` 提交，带 `vision:{mode:"multimodal",imageCount:实际图片数}` 和 `persist:true`。不支持识图时保留本地记录，不能用文字代替视觉结论。直接 prepare 默认只预览，UI 主动发起的审查会保存结论。
+4. `decide_continuity` 接收 clipId、version、reviewVersion，可加 `findingId` 和 `decision`（confirmed/ignored/open）、`note`（最多 400 字符）或 `reviewed`。每次写入后重读详情，遇到冲突先刷新。已确认的 AI 疑点不会被后续推断自动清除。人工已审不等于选片或通过导出检查。
+5. 用 `inspect_cut` 检查相关片段，按下节试换。需要重拍时只修订对应镜头。切点审查不修改选片、连续性台账或付费任务。精简模式可通过 `h3mise_call({discover:"continuity"})` 发现工具。
+
+## 无损换镜与局部修片
+
+1. 用 `inspect_cut({atSeconds: 43})` 定位播放位置，或传 `clipId`。叠化区归入后一镜。只返回当前片段、相邻 ID、引用次数和候选摘要，默认 5 条，最多 12 条。用 `offset: nextOffset` 翻页。仅在修订原词时传 `includePrompt: true`。
+2. `preview_cut({revision})` 本地预览整片。加 `clipId` 看当前剪辑及前后接点，再加 `takeId` 与可选 `trimIn` 试换。用 `wait_background_job({jobId})` 取 `job.result.absolutePath`。缓存文件独立于正式导出。返回的 `offset` 是窗口在全片的起点，`focus` 是当前片段在窗口内的起点。
+3. 用户选定后，把同一组参数传给 `replace_cut`。同镜头多次使用时会整体换版，素材入点调整仅作用于指定片段。`maxIn: null` 表示素材偏短。时间线变化或任一片段放不下时会拒绝，请重新读取。用回执 `changeSetId` 调用 `undo_change_set` 撤销。即使强制撤销，也不会删除后续剪辑。
+4. 没有合适版本时用 `create_revision_prompt` 关联原 `sourceTakeId`，传 `compact: true` 仅取版本回执。单镜重新生成仍需 Preflight 和付费确认，得到候选后再试换。
+
+精简模式通过 `h3mise_call({discover:"_cut"})` 查找，再传 `{tool, args}`。变更列表用 `list_change_history({compact:true, limit:10})`，需要快照时用 `get_change_set`。
+
 ## 大型多镜头项目：Cockpit + 批量工具（推荐）
 
 面对 60+ 镜头的 MV，不要逐镜头循环旧的细粒度工具。新增的 Cockpit 与批量层把整支 MV 的 Agent 调用从数百次压缩到数十次，并专门解决状态理解、中断恢复、长等待与人机协作：

@@ -1176,7 +1176,11 @@ function localizeRequirement(value: string): string {
             <strong>Takes</strong>
             <span class="muted">{{ tr('shot.takes.count', { n: sDetail?.takes.length ?? 0 }) }} · {{ tr('shot.takes.shotVsTake') }}</span>
           </div>
+          <RouterLink v-if="!props.compact && typeof route.query.cut === 'string'" :to="{ path: '/timeline', query: { cut: route.query.cut } }">
+            ← {{ tr('cut.timeline') }}
+          </RouterLink>
           <TakesPanel
+            :revise-take-id="!props.compact && typeof route.query.revise === 'string' ? route.query.revise : undefined"
             :takes="sDetail?.takes ?? []"
             :prompts="sDetail?.prompts ?? []"
             :selected-take-id="sSelected?.id ?? null"

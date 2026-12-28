@@ -1,6 +1,6 @@
 // State-machine & data invariant tests — the "no corrupt state" net.
 // Covers: shot status transitions, one-selected-per-shot, reject semantics,
-// continuity actual validation, timeline clip invalidation on reselect.
+// continuity actual validation, timeline clip preservation on reselect.
 
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -8,7 +8,7 @@ import { makeStore, makeProject, makeShotWithPrompt, fakeTake, cleanupTempRoot, 
 import { listTakes, selectTake, getTake, rejectTake, updateTake, createTake, deleteRejectedTake, importTake } from '../src/modules/takes.js';
 import { getShot, advanceTo, advanceShotStatus, createShot, renderReadiness, resolveDependentsAfterSelection, updateShot } from '../src/modules/shots.js';
 import { commitContinuity, selectTakeAndCommit, emptyVisualState } from '../src/modules/continuity.js';
-import { getTimeline, addClip, addMissingSelectedTakes, invalidateShotClips, listTimelineExports, recoverTimelineExports, updateClip, setTimelineLook } from '../src/modules/timeline.js';
+import { getTimeline, addClip, removeClip, addMissingSelectedTakes, listTimelineExports, recoverTimelineExports, updateClip, setTimelineLook } from '../src/modules/timeline.js';
 import { getPrompt, importRawPrompt } from '../src/modules/prompt.js';
 import { timelineDurationSeconds } from '@h3mise/shared';
 import { insertMedia, createBinding } from '../src/modules/assets.js';
@@ -99,7 +99,9 @@ test('only rejected takes can be deleted; owned files are cleaned and referenced
   p.db.run('UPDATE render_jobs SET take_id = ? WHERE id = ?', [take.id, take.renderJobId]);
 
   selectTake(p, take.id);
-  addClip(p, { shotId, takeId: take.id });
+  const cut = addClip(p, { shotId, takeId: take.id });
+  assert.throws(() => rejectTake(p, take.id), /时间线/);
+  removeClip(p, cut.id);
   rejectTake(p, take.id);
   await deleteRejectedTake(p, take.id);
 
@@ -205,7 +207,7 @@ test('commitContinuity requires a selected take of the same shot', async () => {
   assert.ok(ok.id.startsWith('cont-'));
 });
 
-test('timeline only accepts selected takes; reselect invalidates old clips', async () => {
+test('timeline only accepts selected takes; reselect keeps the original clip', async () => {
   const { p, shotId, promptVersionId } = await fixture();
   const a = await fakeTake(p, shotId, promptVersionId, 'a');
   const b = await fakeTake(p, shotId, promptVersionId, 'b');
@@ -213,11 +215,12 @@ test('timeline only accepts selected takes; reselect invalidates old clips', asy
   selectTake(p, a.id, bus());
   const clip = addClip(p, { shotId, takeId: a.id });
   assert.equal(getTimeline(p).clips.length, 1);
-  // reselect b: the old clip's take is no longer selected — must be removed
-  invalidateShotClips(p, shotId);
-  assert.equal(getTimeline(p).clips.length, 0);
-  // the invariant net on export: exportTimeline re-checks; verify via state
+  const path = p.resolveProjectPath(b.localVideoPath);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, 'test');
   selectTake(p, b.id, bus());
+  assert.equal(getTimeline(p).clips[0]?.id, clip.id);
+  assert.equal(getTimeline(p).clips[0]?.takeId, b.id);
   assert.equal(getTake(p, clip.takeId).status, 'candidate');
 });
 

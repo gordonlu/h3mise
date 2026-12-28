@@ -319,57 +319,50 @@ export async function runAgentPipeline(
         const items: changeHistoryMod.ChangeItem[] = [];
         let selectedCount = 0;
         let preservedExisting = 0;
-        for (const shot of shots) {
-          const takes = takesMod.listTakes(ctx, shot.id);
-          const existingSelected = takes.find((t) => t.status === 'selected') ?? null;
-          if (existingSelected && !step.overwriteSelected) {
-            preservedExisting += 1;
-            continue;
+        ctx.db.tx(() => {
+          for (const shot of shots) {
+            const takes = takesMod.listTakes(ctx, shot.id);
+            const existingSelected = takes.find((t) => t.status === 'selected') ?? null;
+            if (existingSelected && !step.overwriteSelected) {
+              preservedExisting += 1;
+              continue;
+            }
+            const latestCand = takes.filter((t) => t.status === 'candidate').at(-1);
+            if (!latestCand) continue;
+            const item = takesMod.selectInTransaction(ctx, latestCand.id);
+            if (item) items.push(item);
+            selectedCount += 1;
           }
-          const latestCand = takes.filter((t) => t.status === 'candidate').at(-1);
-          if (!latestCand) continue;
-          takesMod.selectTake(ctx, latestCand.id);
-          timelineMod.invalidateShotClips(ctx, shot.id);
-          shotsMod.resolveDependentsAfterSelection(ctx, shot.id);
-          items.push({
-            entityType: 'takeSelection', entityId: shot.id, action: 'update', label: `${shot.id} → ${latestCand.id}`,
-            before: { takeId: existingSelected?.id ?? null }, after: { takeId: latestCand.id },
-          });
-          selectedCount += 1;
-        }
-        if (items.length) {
-          changeHistoryMod.recordChangeSet(ctx, {
-            source: actor.source, actor: actor.actor, kind: 'select_takes',
-            summary: `流水线批量选择 ${selectedCount} 个镜头最新候选 Take`,
-            items,
-          });
-        }
+          if (items.length) {
+            changeHistoryMod.recordChangeSet(ctx, {
+              source: actor.source, actor: actor.actor, kind: 'select_takes',
+              summary: `流水线批量选择 ${selectedCount} 个镜头最新候选 Take`,
+              items,
+            });
+          }
+        });
         outcomes.push({ index: i, op: step.op, ok: true, summary: { selectedCount, preservedExisting } });
       } else if (step.op === 'select_takes') {
         const items: changeHistoryMod.ChangeItem[] = [];
         let selectedCount = 0;
-        for (const entry of step.selections ?? []) {
-          const take = takesMod.getTake(ctx, entry.takeId);
-          if (entry.shotId && entry.shotId !== take.shotId) {
-            throw new Error(`take ${entry.takeId} belongs to ${take.shotId}, not ${entry.shotId}`);
+        ctx.db.tx(() => {
+          for (const entry of step.selections ?? []) {
+            const take = takesMod.getTake(ctx, entry.takeId);
+            if (entry.shotId && entry.shotId !== take.shotId) {
+              throw new Error(`take ${entry.takeId} belongs to ${take.shotId}, not ${entry.shotId}`);
+            }
+            const item = takesMod.selectInTransaction(ctx, take.id);
+            if (item) items.push(item);
+            selectedCount += 1;
           }
-          const prev = takesMod.listTakes(ctx, take.shotId).find((t) => t.status === 'selected')?.id ?? null;
-          takesMod.selectTake(ctx, take.id);
-          timelineMod.invalidateShotClips(ctx, take.shotId);
-          shotsMod.resolveDependentsAfterSelection(ctx, take.shotId);
-          items.push({
-            entityType: 'takeSelection', entityId: take.shotId, action: 'update', label: `${take.shotId} → ${take.id}`,
-            before: { takeId: prev }, after: { takeId: take.id },
-          });
-          selectedCount += 1;
-        }
-        if (items.length) {
-          changeHistoryMod.recordChangeSet(ctx, {
-            source: actor.source, actor: actor.actor, kind: 'select_takes',
-            summary: `流水线选择 ${selectedCount} 个镜头 Take`,
-            items,
-          });
-        }
+          if (items.length) {
+            changeHistoryMod.recordChangeSet(ctx, {
+              source: actor.source, actor: actor.actor, kind: 'select_takes',
+              summary: `流水线选择 ${selectedCount} 个镜头 Take`,
+              items,
+            });
+          }
+        });
         outcomes.push({ index: i, op: step.op, ok: true, summary: { selectedCount } });
       } else if (step.op === 'quick_build_timeline') {
         const built = timelineMod.addMissingSelectedTakes(ctx);

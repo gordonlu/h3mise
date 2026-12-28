@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { ref, computed, nextTick, onMounted, onUnmounted, toRaw } from 'vue';
+import { ref, computed, nextTick, onMounted, onUnmounted, toRaw, watch } from 'vue';
 import type { PromptVersion, Take, TakeReview, TakeUsableRange, VisualContinuityState } from '@h3mise/shared';
 import { FAILURE_TAGS } from '@h3mise/shared';
 import { takeVideoUrl, fileUrl, post } from '../../api/client';
+import { useToastStore } from '../../stores/toast';
 import { confirmDialog } from '../../stores/confirm';
 import { t as tr } from '../../stores/locale';
 import VideoPlayer from '../VideoPlayer.vue';
@@ -22,6 +23,7 @@ interface StateLite {
 
 const props = defineProps<{
   takes: Take[];
+  reviseTakeId?: string;
   prompts: PromptVersion[];
   selectedTakeId: string | null;
   aiEnabled: boolean;
@@ -98,10 +100,14 @@ function sourceTakeFor(take: Take): Take | null {
   return sourceTakeId ? props.takes.find((item) => item.id === sourceTakeId) ?? null : null;
 }
 
+const toasts = useToastStore();
 async function run(id: string, fn: () => Promise<void>) {
   busyId.value = id;
   try {
     await fn();
+  } catch (error) {
+    toasts.push({ kind: 'err', text: error instanceof Error ? error.message : String(error) });
+    return false;
   } finally {
     busyId.value = null;
   }
@@ -273,6 +279,14 @@ function openRevision(take: Take) {
   revisionPreserve.value = take.review.preservedAspects.join(', ');
 }
 
+const revisionPanel = ref<HTMLElement>();
+watch(() => props.takes.find(take => take.id === props.reviseTakeId)?.id, async (id) => {
+  if (!id) return;
+  openRevision(props.takes.find(take => take.id === id)!);
+  await nextTick();
+  revisionPanel.value?.scrollIntoView({ block: 'center' });
+}, { immediate: true });
+
 async function createRevision() {
   const take = props.takes.find((item) => item.id === revisionTarget.value);
   if (!take || !revisionText.value.trim() || !revisionReason.value.trim()) return;
@@ -332,7 +346,7 @@ async function openCommit(takeId: string, scroll = true) {
 }
 
 async function selectAndOpenCommit(takeId: string) {
-  await run(takeId, () => props.onSelect(takeId));
+  if (await run(takeId, () => props.onSelect(takeId)) === false) return;
   await openCommit(takeId);
 }
 
@@ -366,6 +380,8 @@ async function doSelectCommit() {
     }
     await props.onSelectCommit(commitTarget.value, form);
     commitTarget.value = null;
+  } catch (error) {
+    toasts.push({ kind: 'err', text: error instanceof Error ? error.message : String(error) });
   } finally {
     commitBusy.value = false;
   }
@@ -655,7 +671,7 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <div v-if="revisionTarget" class="panel revision-panel">
+    <div v-if="revisionTarget" ref="revisionPanel" class="panel revision-panel">
       <div class="panel-title spread">
         <span>{{ tr('shot.takes.reviseFrom') }} <span class="mono">{{ revisionTarget }}</span></span>
         <button class="sm ghost" @click="revisionTarget = null">{{ tr('common.close') }}</button>

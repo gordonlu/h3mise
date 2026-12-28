@@ -167,6 +167,9 @@
 
 html { background: var(--bg); }
 html, body, #app { height: 100%; min-width: 1024px; margin: 0; }
+@media (max-width: 1023px) {
+  :is(html, body, #app):has(.timeline-page, .mv-page) { min-width: 0; }
+}
 
 body {
   font-family: var(--sans);
@@ -458,7 +461,7 @@ label.field > *:not(:first-child) { width: 100%; font-weight: 400; }
 }
 
 /* ------------------------------------------------------------------ toast */
-.toast-host { position: fixed; right: 18px; bottom: 18px; z-index: 90; display: flex; flex-direction: column; gap: 8px; max-width: 440px; }
+.toast-host { position: fixed; right: 18px; bottom: 18px; z-index: 90; display: flex; flex-direction: column; gap: 8px; max-width: min(440px, calc(100vw - 36px)); max-height: 38vh; overflow-y: auto; overscroll-behavior: contain; }
 .toast {
   display: flex;
   align-items: flex-start;

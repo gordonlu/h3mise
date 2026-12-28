@@ -2,6 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { lintPrompt, stripInternalDialogueAttributes } from '../src/modules/prompt-lint.js';
 
+test('Chinese framing terms count as camera direction, lighting by itself does not', () => {
+  for (const line of ['缸沿高度平视近景，固定，嘴部受暖光', '贴桌平视，正脸近景，固定', '手部特写', '俯拍桌面']) {
+    assert.equal(lintPrompt(line).some(x => x.key === 'prompt_lint.missing_camera'), false);
+  }
+  assert.ok(lintPrompt('缸边暖光，演员低头。').some(x => x.key === 'prompt_lint.missing_camera'));
+});
+
 test('prompt lint flags negative wording, missing fields, half sentences and audio ambiguity', () => {
   const issues = lintPrompt('不要微笑，画面里没有窗户，主角站着，', { hasAudioRefs: true });
   const keys = issues.map((issue) => issue.key);

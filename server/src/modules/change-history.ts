@@ -11,7 +11,7 @@
 //     retried or refunded by undo (remote paid tasks stay untouched);
 //   - update undo uses optimistic concurrency: if the entity changed after
 //     the recorded operation, the item is skipped as a conflict unless force;
-//   - Take selection undo only flips statuses; Takes themselves are preserved.
+//   - Selection undo restores source ranges in place. Takes themselves are preserved.
 
 import type { ProjectContext } from '../project-store.js';
 import { nextId } from '../db/ids.js';
@@ -122,6 +122,22 @@ export function actorFromRequest(c: { req: { header: (name: string) => string | 
   const model = c.req.header('x-h3mise-agent-model');
   if (surface === 'mcp' || model) return { source: 'agent', actor: model || (surface === 'mcp' ? 'mcp-agent' : null) };
   return { source: 'user', actor: 'web-ui' };
+}
+
+/** Selection, source relinking and its undo receipt commit as one unit. */
+export function selectWithHistory(
+  p: ProjectContext, takeId: string, actor: Pick<RecordChangeSetInput, 'source' | 'actor'>,
+  options: { slip?: timelineMod.Slip; onSelected?: () => void } = {},
+) {
+  return p.db.tx(() => {
+    const item = takesMod.selectInTransaction(p, takeId, options);
+    options.onSelected?.();
+    const take = takesMod.getTake(p, takeId);
+    const change = item && recordChangeSet(p, {
+      ...actor, kind: 'select_take', summary: `镜头 ${take.shotId} 选择 Take ${take.id}`, items: [item],
+    });
+    return { take, changeSetId: change?.id ?? null };
+  });
 }
 
 // ---------------------------------------------------------------- snapshots
@@ -411,11 +427,24 @@ async function applyInverseItem(
         if (beforeTakeId && !takes.some((take) => take.id === beforeTakeId)) {
           return report('skipped_dependency', `原选中 Take（${beforeTakeId}）已不存在，无法恢复选择。`);
         }
-        if (dry) return report('reverted', beforeTakeId ? '预览：将恢复原选中 Take。' : '预览：将取消该镜头选择（Take 保留为候选）。');
+        const before = item.before as takesMod.SelectionSnapshot | undefined;
+        const after = item.after as takesMod.SelectionSnapshot | undefined;
+        const currentClips = timelineMod.shotClips(p, shotId);
+        // Never drop later cuts, even on forced undo. Timestamps can change when
+        // unwinding two successive swaps, so compare edit values instead.
+        const values = (clips: typeof currentClips) => clips.map(({ updatedAt, ...rest }) => rest);
+        if ((!beforeTakeId && currentClips.length) ||
+            (after?.clips && !stableEqual(values(currentClips), values(after.clips))) ||
+            (after?.clips && currentId !== afterTakeId)) {
+          return report('skipped_conflict', '换镜后时间线或选片已变化，保留后续剪辑。');
+        }
+        if (before?.clips && after && (currentSelected?.rating !== after.targetRating ||
+            (beforeTakeId && takes.find((take) => take.id === beforeTakeId)?.status !== 'candidate'))) {
+          return report('skipped_conflict', '换镜后版本已重新标记，请手动选片。');
+        }
+        if (dry) return report('reverted', beforeTakeId ? '预览：将恢复原选中 Take 和原剪辑。' : '预览：将取消该镜头选择（Take 保留为候选）。');
         if (beforeTakeId) {
-          takesMod.selectTake(p, beforeTakeId);
-          timelineMod.invalidateShotClips(p, shotId);
-          shotsMod.resolveDependentsAfterSelection(p, shotId);
+          p.db.tx(() => takesMod.selectInTransaction(p, beforeTakeId, { restore: before?.clips ? before : undefined }));
         } else {
           p.db.run("UPDATE takes SET status = 'candidate' WHERE shot_id = ? AND status = 'selected'", [shotId]);
           const shotRow = p.db.get<{ status: string }>('SELECT status FROM shots WHERE id = ?', [shotId]);
@@ -423,8 +452,9 @@ async function applyInverseItem(
             const fallbackStatus = takes.some((take) => take.status !== 'rejected') ? 'HAS_TAKES' : 'PREFLIGHT_READY';
             p.db.run('UPDATE shots SET status = ?, updated_at = ? WHERE id = ?', [fallbackStatus, new Date().toISOString(), shotId]);
           }
-          timelineMod.invalidateShotClips(p, shotId);
-          shotsMod.resolveDependentsAfterSelection(p, shotId);
+          if (before?.clips && afterTakeId) {
+            p.db.run('UPDATE takes SET status = ?, rating = ? WHERE id = ?', [before.targetStatus, before.targetRating, afterTakeId]);
+          }
         }
         inverseItems.push({ ...item, before: item.after, after: item.before, undoStatus: 'reverted' });
         return report('reverted', beforeTakeId ? `已恢复选中 ${beforeTakeId}。` : '已取消选择，Take 仍保留在候选列表。');

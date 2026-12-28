@@ -101,3 +101,33 @@ export function timelineDurationSeconds(
   const overlap = effectiveTransitions(clips, takeDurationSeconds).reduce((sum, transition) => sum + transition.duration, 0);
   return Math.max(0, total - overlap);
 }
+
+/** Incoming clip owns the overlap. Useful for seeking from the film back to a cut. */
+export function timelineStarts(clips: readonly TimelineClip[], durationOf: (clip: TimelineClip) => number): number[] {
+  const transitions = effectiveTransitions(clips, durationOf);
+  let cursor = 0;
+  return clips.map((clip, i) => {
+    cursor -= transitions[i - 1]?.duration ?? 0;
+    const start = cursor;
+    cursor += timelineClipDuration(clip, durationOf(clip));
+    return start;
+  });
+}
+
+export interface TimelineReview extends TimelineDoc {
+  revision: string;
+  shots: Array<{
+    id: string;
+    title: string;
+    cctvLabel: string | null;
+    takes: Array<Pick<import('./render.js').Take, 'id' | 'duration' | 'posterPath' | 'status' | 'rating' | 'notes'>>;
+  }>;
+}
+
+export interface CutPreview {
+  relPath: string;
+  offset: number;
+  focus: number;
+  duration: number;
+  revision: string;
+}

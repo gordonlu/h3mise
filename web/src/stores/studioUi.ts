@@ -4,6 +4,7 @@
 
 import { defineStore } from 'pinia';
 import { ref, watch } from 'vue';
+import { expandedWorkspace } from './workspace';
 
 export type LeftDockTab = 'nodes' | 'assets' | 'outline';
 export type BottomDockTab = 'timeline' | 'queue' | 'problems' | 'ai' | 'log';
@@ -74,7 +75,7 @@ export const useStudioUiStore = defineStore('studioUi', () => {
   const saved = stored();
   const leftTab = ref<LeftDockTab>(saved.leftTab ?? 'nodes');
   const bottomTab = ref<BottomDockTab>(saved.bottomTab ?? 'timeline');
-  const leftOpen = ref(saved.leftOpen ?? true);
+  const leftOpen = ref(saved.leftOpen ?? expandedWorkspace.value);
   const inspectorOpen = ref(saved.inspectorOpen ?? true);
   const inspectorWidth = ref(saved.inspectorWidth ?? INSPECTOR_DEFAULT_WIDTH);
   const bottomOpen = ref(saved.bottomOpen ?? false);

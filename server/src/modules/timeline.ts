@@ -2,7 +2,7 @@
 // Clips reference shot+take; export trims and concats via ffmpeg.
 
 import { join, relative, sep } from 'node:path';
-import { readdir, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, stat } from 'node:fs/promises';
 import { effectiveTransitionDuration, effectiveTransitions, isHardTransition, isTimelineLook, timelineClipDuration, timelineDurationSeconds } from '@h3mise/shared';
 import type { TimelineClip, TimelineDoc, TimelineLookId } from '@h3mise/shared';
 import type { ProjectContext } from '../project-store.js';
@@ -92,17 +92,21 @@ export function addClip(p: ProjectContext, input: { shotId: string; takeId: stri
     throw new Error('timeline accepts only selected takes');
   }
   if (take.shotId !== input.shotId) throw new Error('take does not belong to shot');
-  validateTrim(input.trimIn ?? 0, input.trimOut ?? null, take.duration);
+  const planned = input.trimOut === undefined && !input.trimIn
+    ? p.db.get<{seconds:number}>('SELECT seconds FROM mv_cuts WHERE shot_id=?', [input.shotId])?.seconds : undefined;
+  const trimOut = planned !== undefined && planned <= take.duration + 1e-6
+    ? Math.min(planned,take.duration) : planned ?? input.trimOut ?? null;
+  validateTrim(input.trimIn ?? 0, trimOut, take.duration);
   const id = nextId(p.db, 'clip');
   const now = new Date().toISOString();
   const ord = p.db.get<{ m: number }>('SELECT COALESCE(MAX(tc.ord), 0) + 1 as m FROM timeline_clips tc JOIN shots s ON s.id = tc.shot_id WHERE s.story_id = ?', [activeEpisodeId(p)])!.m;
-  const trimOut = input.trimOut ?? null;
+
   p.db.run(
     'INSERT INTO timeline_clips (id, ord, shot_id, take_id, trim_in, trim_out, transition, transition_duration, look, audio_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     [id, ord, input.shotId, input.takeId, input.trimIn ?? 0, trimOut, 'cut', 0, 'none', j({ volume: 1, mute: false, normalize: true }), now, now],
   );
   p.db.run('UPDATE timeline SET updated_at = ?', [now]);
-  return getTimeline(p).clips.find((c) => c.id === id)!;
+  return clipFromRow(p.db.get<ClipRow>('SELECT * FROM timeline_clips WHERE id=?', [id])!);
 }
 
 /** Beginner-path helper: append selected takes that are not on the timeline.
@@ -117,10 +121,24 @@ export function addMissingSelectedTakes(p: ProjectContext): { clips: TimelineCli
     ORDER BY s.ord
   `, [activeEpisodeId(p)]);
   const existingShotIds = new Set(getTimeline(p).clips.map((clip) => clip.shotId));
+  const mvLengths = new Map(p.db.all<{shot_id:string;seconds:number;local_take_id:string|null}>(
+    'SELECT shot_id, seconds, local_take_id FROM mv_cuts WHERE story_id=?',[activeEpisodeId(p)],
+  ).map(c => [c.shot_id,c]));
+  for (const item of selected) {
+    const planned = mvLengths.get(item.shot_id);
+    const length = planned?.seconds;
+    // MP4 edit lists can round a complete local CFR clip down to milliseconds.
+    const epsilon=planned?.local_take_id===item.take_id ? 0.001 : 1e-6;
+    if (length && !existingShotIds.has(item.shot_id) && getTake(p,item.take_id).duration + epsilon < length) {
+      throw new CutConflict(`${item.shot_id} · ${length.toFixed(3)}s`, 'range');
+    }
+  }
   let added = 0;
   for (const item of selected) {
     if (existingShotIds.has(item.shot_id)) continue;
-    addClip(p, { shotId: item.shot_id, takeId: item.take_id });
+    const seconds = mvLengths.get(item.shot_id)?.seconds;
+    addClip(p, { shotId: item.shot_id, takeId: item.take_id,
+      ...(seconds ? { trimOut: Math.min(seconds,getTake(p,item.take_id).duration) } : {}) });
     existingShotIds.add(item.shot_id);
     added++;
   }
@@ -211,12 +229,48 @@ export function reorderClips(p: ProjectContext, ids: string[]): TimelineClip[] {
   return getTimeline(p).clips;
 }
 
-/** P1: reselecting a take invalidates the shot's old clips (their take is no
- * longer selected, so the timeline must never export them). */
-export function invalidateShotClips(p: ProjectContext, shotId: string): number {
-  const r = p.db.run('DELETE FROM timeline_clips WHERE shot_id = ?', [shotId]);
-  if (Number(r.changes ?? 0) > 0) p.db.run('UPDATE timeline SET updated_at = ?', [new Date().toISOString()]);
-  return Number(r.changes ?? 0);
+
+/** A Shot has one selection, even if the edit uses it more than once. */
+export function shotClips(p: ProjectContext, shotId: string): TimelineClip[] {
+  return p.db.all<ClipRow>('SELECT * FROM timeline_clips WHERE shot_id = ? ORDER BY ord, id', [shotId]).map(clipFromRow);
+}
+
+export class CutConflict extends Error {
+  constructor(message: string, readonly reason: 'conflict' | 'range' | 'missing' | 'inUse' | 'invalid' = 'conflict') {
+    super(message);
+  }
+}
+
+export interface Slip { clipId: string; trimIn: number }
+
+/** Keep the edit length including implicit EOF trims. Never shorten a cut to fit. */
+export function planReplacement(
+  clips: TimelineClip[], target: { id: string; duration: number },
+  durationOf: (clip: TimelineClip) => number, slip?: Slip,
+): TimelineClip[] {
+  return clips.map((clip) => {
+    const oldDuration = durationOf(clip);
+    const length = timelineClipDuration(clip, oldDuration);
+    const trimIn = slip?.clipId === clip.id ? slip.trimIn : clip.trimIn;
+    const end = trimIn === clip.trimIn ? clip.trimOut ?? oldDuration : trimIn + length;
+    if (!Number.isFinite(trimIn) || trimIn < 0 || !Number.isFinite(end) || length < 0.1 ||
+        !Number.isFinite(target.duration) || end > target.duration + 1e-8) {
+      throw new CutConflict(`片段 ${clip.id} 需要素材至 ${end.toFixed(3)}s，${target.id} 仅有 ${target.duration.toFixed(3)}s。请调整素材入点或先修改裁切，原剪辑已保留。`, 'range');
+    }
+    return { ...clip, takeId: target.id, trimIn,
+      trimOut: clip.trimOut === null && end === target.duration ? null : Math.min(end, target.duration) };
+  });
+}
+
+/** Called inside the selection transaction. Only source fields may change. */
+export function relinkClips(p: ProjectContext, clips: TimelineClip[]): void {
+  if (!clips.length) return;
+  const now = new Date().toISOString();
+  for (const clip of clips) {
+    p.db.run('UPDATE timeline_clips SET take_id = ?, trim_in = ?, trim_out = ?, updated_at = ? WHERE id = ? AND shot_id = ?',
+      [clip.takeId, clip.trimIn, clip.trimOut, now, clip.id, clip.shotId]);
+  }
+  p.db.run('UPDATE timeline SET updated_at = ?', [now]);
 }
 
 /** Apply one look to every clip in the active episode. */
@@ -338,73 +392,7 @@ export async function exportTimeline(p: ProjectContext, ffmpeg: Ffmpeg, title?: 
   // from colliding with the UNIQUE persisted rel_path in the same second.
   const outName = `${sanitize(title ?? tl.title ?? 'timeline')}-${new Date().toISOString().slice(0, 23).replace(/[:T.]/g, '-')}.mp4`;
   const outPath = join(p.paths.exports, outName);
-  const clips: string[] = [];
-  const availableFilters = await ffmpeg.availableFilters();
-  for (const clip of tl.clips) {
-    const take = getTake(p, clip.takeId);
-    // P1: the timeline only ever exports SELECTED takes. A reselect removes
-    // old clips (invalidateShotClips); this assert is the second net.
-    if (take.status !== 'selected') {
-      throw new Error(`clip ${clip.id}: take ${clip.takeId} is no longer selected — reselect the shot and re-add the clip`);
-    }
-    const abs = p.resolveProjectPath(take.localVideoPath);
-    const shot = getShot(p, clip.shotId);
-    const info = await ffmpeg.probe(abs);
-    const cctvFilters = shot.production.cctv.enabled || shot.production.segment.kind === 'surveillance_skip'
-      ? cctvVideoFilters(shot.production.cctv, shot.production.segment, {
-          trimInSeconds: clip.trimIn,
-          width: info.width ?? 1280,
-          height: info.height ?? 720,
-          fps: info.fps,
-          segmentOffsetSeconds: cctvSegmentOffsetSeconds(p, shot),
-          fontFile: cctvFontFile(),
-          availableFilters,
-        })
-      : [];
-    const trimOut = clip.trimOut ?? take.duration;
-    if (trimOut - clip.trimIn < 0.1) throw new Error(`clip ${clip.id}: invalid trim`);
-    const tmp = join(p.paths.cache, `clip-${clip.id}.mp4`);
-    await ffmpeg.trim(abs, tmp, clip.trimIn, trimOut, {
-      audio: clip.audio,
-      ensureAudio: true,
-      videoFilters: [...timelineLookFilters(clip.look), ...cctvFilters],
-      variableFrameRate: shot.production.segment.kind === 'surveillance_skip',
-    });
-    clips.push(tmp);
-    onProgress?.(clips.length, tl.clips.length);
-  }
-  const transitions = effectiveTransitions(tl.clips, (clip) => getTake(p, clip.takeId).duration).map((transition) => ({
-    type: transition.type,
-    duration: transition.duration,
-  }));
-  const masterLineId = tl.masterAudioLineId;
-  const projectAudio = getProjectAudio(p);
-  const concatPath = masterLineId || projectAudio.bgmAssetId ? `${outPath}.video.mp4` : outPath;
-  const variableFrameRate = tl.clips.some((clip) => getShot(p, clip.shotId).production.segment.kind === 'surveillance_skip');
-  await ffmpeg.concat(clips, concatPath, { transitions, variableFrameRate });
-  const durationSeconds = timelineDurationSeconds(tl.clips, (clip) => getTake(p, clip.takeId).duration);
-  const masterPath = projectAudio.bgmAssetId ? `${outPath}.master.mp4` : outPath;
-  try {
-    if (masterLineId) {
-      const line = p.db.get<{ asset_id: string; offset_seconds: number }>('SELECT asset_id, offset_seconds FROM audio_lines WHERE id = ?', [masterLineId]);
-      if (!line) throw new Error('timeline master audio line no longer exists');
-      const asset = getMedia(p, line.asset_id);
-      await ffmpeg.replaceAudio(
-        concatPath,
-        p.resolveProjectPath(asset.fileName),
-        masterPath,
-        durationSeconds,
-        Math.max(0, line.offset_seconds),
-      );
-    }
-    if (projectAudio.bgmAssetId) {
-      const bgm = getMedia(p, projectAudio.bgmAssetId);
-      await ffmpeg.mixProjectBgm(masterLineId ? masterPath : concatPath, p.resolveProjectPath(bgm.fileName), outPath, durationSeconds, projectAudio);
-    }
-  } finally {
-    if (concatPath !== outPath) await rm(concatPath, { force: true });
-    if (masterPath !== outPath) await rm(masterPath, { force: true });
-  }
+  const durationSeconds = await renderEdit(p, ffmpeg, tl, outPath, onProgress);
   // Forward slashes: stored rel paths must be OS-independent.
   const relPath = relative(p.root, outPath).split(sep).join('/');
   const id = nextId(p.db, 'export');
@@ -414,6 +402,120 @@ export async function exportTimeline(p: ProjectContext, ffmpeg: Ffmpeg, title?: 
     [id, relPath, durationSeconds, createdAt],
   );
   return { id, path: outPath, relPath, durationSeconds, createdAt };
+}
+
+/** Only local audition requests can use a provisional edit. No export record. */
+export async function renderEdit(
+  p: ProjectContext, ffmpeg: Ffmpeg, tl: TimelineDoc, outPath: string,
+  onProgress?: (done: number, total: number) => void,
+  preview?: { offset: number; auditionTakeId?: string },
+): Promise<number> {
+  await mkdir(p.paths.cache, { recursive: true });
+  const work = await mkdtemp(join(p.paths.cache, 'edit-'));
+  try {
+    const clips: string[] = [];
+    // Unchanged local MV clips are uniform video-only H.264. Stream-copy the
+    // tracks once, without synthesizing AAC silence or opening N decoders.
+    const music = tl.masterAudioLineId && !preview ? p.db.all<{shot_id:string;local_take_id:string|null;seconds:number}>(
+      'SELECT shot_id,local_take_id,seconds FROM mv_cuts WHERE story_id=?',[activeEpisodeId(p)],
+    ) : [];
+    const byShot=new Map(music.map(row=>[row.shot_id,row]));
+    const conformMusic = !!music.length && tl.clips.every((c,i)=>{
+      const seconds=byShot.get(c.shotId)?.seconds;
+      const production=getShot(p,c.shotId).production;
+      return !production.cctv.enabled && production.segment.kind!=='surveillance_skip'
+        && seconds !== undefined && c.trimIn===0 && c.trimOut!==null && Math.abs(c.trimOut-seconds)<0.001 && c.look==='none'
+        && isHardTransition(c.transition) && (i===tl.clips.length-1 || Math.abs(seconds*24-Math.round(seconds*24))<1e-6);
+    });
+    const copyMusic=conformMusic && tl.clips.every(c=>byShot.get(c.shotId)?.local_take_id===c.takeId);
+    let target:{w:number;h:number}|undefined;
+    const availableFilters = await ffmpeg.availableFilters();
+    for (const clip of tl.clips) {
+      const take = getTake(p, clip.takeId);
+      // Recheck selection even when a replacement happened during export.
+      if (take.shotId !== clip.shotId || (take.status !== 'selected' && preview?.auditionTakeId !== take.id)) {
+        throw new Error(`clip ${clip.id}: take ${clip.takeId} is no longer selected — reselect the shot and re-add the clip`);
+      }
+      const abs = p.resolveProjectPath(take.localVideoPath);
+      const shot = getShot(p, clip.shotId);
+      if (copyMusic) {
+        clips.push(abs);
+        continue;
+      }
+      if(conformMusic) {
+        if(!target) {
+          const first=await ffmpeg.probe(abs);
+          target={w:Math.floor((first.width??1280)/2)*2,h:Math.floor((first.height??720)/2)*2};
+        }
+        const output=join(work,'clip-'+clips.length+'.mp4');
+        await ffmpeg.conformMusicTake(abs,output,target.w,target.h,byShot.get(clip.shotId)!.seconds);
+        clips.push(output);
+        onProgress?.(clips.length,tl.clips.length);
+        continue;
+      }
+      const info = await ffmpeg.probe(abs);
+      const cctvFilters = shot.production.cctv.enabled || shot.production.segment.kind === 'surveillance_skip'
+        ? cctvVideoFilters(shot.production.cctv, shot.production.segment, {
+            trimInSeconds: clip.trimIn,
+            width: info.width ?? 1280,
+            height: info.height ?? 720,
+            fps: info.fps,
+            segmentOffsetSeconds: cctvSegmentOffsetSeconds(p, shot),
+            fontFile: cctvFontFile(),
+            availableFilters,
+          })
+        : [];
+      const trimOut = clip.trimOut ?? take.duration;
+      if (trimOut - clip.trimIn < 0.1) throw new Error(`clip ${clip.id}: invalid trim`);
+      const tmp = join(work, `clip-${clips.length}.mp4`);
+      await ffmpeg.trim(abs, tmp, clip.trimIn, trimOut, {
+        audio: clip.audio,
+        proxy: !!preview,
+        ensureAudio: true,
+        videoFilters: [...timelineLookFilters(clip.look), ...cctvFilters,
+          ...(preview ? ["scale='min(800,iw)':'min(800,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"] : [])],
+        variableFrameRate: shot.production.segment.kind === 'surveillance_skip',
+      });
+      clips.push(tmp);
+      onProgress?.(clips.length, tl.clips.length);
+    }
+    const transitions = effectiveTransitions(tl.clips, (clip) => getTake(p, clip.takeId).duration).map((transition) => ({
+      type: transition.type,
+      duration: transition.duration,
+    }));
+    const masterLineId = tl.masterAudioLineId;
+    const projectAudio = getProjectAudio(p);
+    const concatPath = masterLineId || projectAudio.bgmAssetId ? `${outPath}.video.mp4` : outPath;
+    const variableFrameRate = tl.clips.some((clip) => getShot(p, clip.shotId).production.segment.kind === 'surveillance_skip');
+    if (conformMusic) await ffmpeg.joinMusicVideos(clips,work,concatPath,tl.clips.map(c=>byShot.get(c.shotId)!.seconds));
+    else await ffmpeg.concat(clips, concatPath, { transitions, variableFrameRate });
+    const durationSeconds = timelineDurationSeconds(tl.clips, (clip) => getTake(p, clip.takeId).duration);
+    const masterPath = projectAudio.bgmAssetId ? `${outPath}.master.mp4` : outPath;
+    try {
+      if (masterLineId) {
+        const line = p.db.get<{ asset_id: string; offset_seconds: number }>('SELECT asset_id, offset_seconds FROM audio_lines WHERE id = ?', [masterLineId]);
+        if (!line) throw new Error('timeline master audio line no longer exists');
+        const asset = getMedia(p, line.asset_id);
+        await ffmpeg.replaceAudio(
+          concatPath,
+          p.resolveProjectPath(asset.fileName),
+          masterPath,
+          durationSeconds,
+          Math.max(0, line.offset_seconds) + (preview?.offset ?? 0),
+        );
+      }
+      if (projectAudio.bgmAssetId) {
+        const bgm = getMedia(p, projectAudio.bgmAssetId);
+        await ffmpeg.mixProjectBgm(masterLineId ? masterPath : concatPath, p.resolveProjectPath(bgm.fileName), outPath, durationSeconds, projectAudio, preview?.offset);
+      }
+    } finally {
+      if (concatPath !== outPath) await rm(concatPath, { force: true });
+      if (masterPath !== outPath) await rm(masterPath, { force: true });
+    }
+    return durationSeconds;
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
 }
 
 function validateTrim(trimIn: number, trimOut: number | null, duration: number): void {

@@ -200,6 +200,9 @@ async function main() {
     const seeded = await seed(service);
 
     ({ cdp, chrome } = await connectChrome(join(OUTPUT, 'work'), `${service.base}/production`));
+    await cdp.waitFor(`!!document.querySelector('[data-testid="agent-toggle"]')`, { timeout: 40_000, label: 'simplified production page' });
+    check('workbench is lazy by default', await cdp.eval(`!document.querySelector('[data-testid="agent-workbench"]')`));
+    await cdp.eval(`document.querySelector('[data-testid="workspace-switch"]').click()`);
     await cdp.waitFor(`!!document.querySelector('[data-testid="agent-workbench"]')`, { timeout: 40_000, label: 'workbench mounts' });
     await cdp.waitFor(`document.querySelectorAll('[data-testid="plan-row"]').length === ${SHOTS}`, { timeout: 20_000, label: '60 plan rows' });
     check('production page renders Agent Workbench with 60 plan rows', true);

@@ -8,7 +8,7 @@
 // submission via renderIntentHash.
 
 import { createHash } from 'node:crypto';
-import { MEGAPIXEL_PRESETS, cameraPlanWarnings, isMegapixelPreset, normalizeCameraPlan, SHOT_STATUS_LABEL, type H3Mode, type PreflightCheck, type PreflightReport, type PreflightSection, type ProviderCapabilities } from '@h3mise/shared';
+import { mvPilotIndex, type MvDraft, MEGAPIXEL_PRESETS, cameraPlanWarnings, isMegapixelPreset, normalizeCameraPlan, SHOT_STATUS_LABEL, type H3Mode, type PreflightCheck, type PreflightReport, type PreflightSection, type ProviderCapabilities } from '@h3mise/shared';
 import type { ProjectContext } from '../project-store.js';
 import { j, jget } from '../db/sqlite.js';
 import { nextId } from '../db/ids.js';
@@ -74,7 +74,7 @@ function previousShot(p: ProjectContext, shot: Shot): Shot | null {
   return { ...getShot(p, row.id), screenDirection: (row.screen_direction as Shot['screenDirection']) ?? 'neutral' };
 }
 import { getPrompt, referenceSignatureV2, shotProductionSignature } from './prompt.js';
-import { ensureShotEntityImageBindings, getMedia, listBindings, listEntities } from './assets.js';
+import { ensureShotEntityImageBindings, getMedia, listBindings, listEntities, mvCastIds, tryGetEntity } from './assets.js';
 import { pathReadable } from '../ffmpeg.js';
 import type { ProviderRegistry } from '../providers/registry.js';
 import { buildSubmissionPreview } from './shot-production.js';
@@ -264,6 +264,46 @@ export async function runBasicPreflightIntent(p: ProjectContext, registry: Provi
 
   // Duration (checked on the INTENT, not the shot defaults — P0-2)
   const caps = await registry.capabilities(intent.providerId, intent.mode, intent.workflowId);
+  const mv=p.db.get<{seconds:number;vocal_asset_id:string|null}>(
+    'SELECT seconds,vocal_asset_id FROM mv_cuts WHERE performance=1 AND shot_id=?',[shot.id]);
+  const visible=mvCastIds(p,shot.id);
+  const referenceIds=new Set<string>();
+  for(const id of visible){
+    const entity=tryGetEntity(p,id);
+    const ref=currentBindings.find(b=>b.type==='image' && b.roles.includes('identity') && (b.targetEntityId??b.sourceEntityId)===id);
+    // A first casting take can establish an identity. A singing shot cannot.
+    let casting=false;
+    if(!mv && visible.length===1 && entity && !entity.imageAssetId && !ref) {
+      const row=p.db.get<{draft_json:string}>(
+        'SELECT draft_json FROM mv_plans JOIN mv_cuts USING(story_id) WHERE shot_id=?',[shot.id]);
+      if(row){
+        const draft=JSON.parse(row.draft_json) as MvDraft;
+        casting=draft.leadId===id && draft.cuts.some(c=>c.role==='sing') &&
+          draft.cuts[mvPilotIndex(draft)]?.shotId===shot.id;
+      }
+    }
+    if(!casting && (!ref || !entity || referenceIds.has(ref.assetId))) {
+      sections[3]!.checks.push({key:'mv.missingPortrait',severity:intent.providerId==='mock'?'warning':'error',
+        message:'mv.missingPortrait'});
+    }
+    if(ref)referenceIds.add(ref.assetId);
+  }
+  if(mv && intent.providerId!=='mock') {
+    const mapped=registry.getProfileForMode('ref2va',intent.workflowId);
+    const audio=currentBindings.filter(b=>b.type==='audio');
+    const voice=audio[0], identity=currentBindings.find(b=>b.type==='image');
+    if(intent.providerId!=='runninghub' || intent.mode!=='ref2va' || !intent.workflowId ||
+        !mapped?.inputs.refAudios.some(slot=>slot.nodeId) || !mapped.inputs.refImages.some(slot=>slot.nodeId) ||
+        mapped.inputs.duration?.nodeId || caps?.audioReuse!=='copy') {
+      sections[2]!.checks.push({key:'mv.workflow',severity:'error',message:'mv.workflow'});
+    }
+    if(!identity?.roles.includes('identity') || (visible.length && (identity.targetEntityId??identity.sourceEntityId)!==visible[0]) || audio.length!==1 || !voice || voice.assetId!==mv.vocal_asset_id ||
+        voice.audioPolicy?.mode!=='fully_copy' || voice.audioPolicy.startSeconds!==0 ||
+        voice.audioPolicy.endSeconds!==mv.seconds || Math.abs(intent.durationSeconds-mv.seconds)>0.001 ||
+        mv.seconds>14.000001 || !prompt.text.includes('<Audio 1>') || !prompt.text.includes('<Picture 1>')) {
+      sections[3]!.checks.push({key:'mv.syncInput',severity:'error',message:'mv.syncInput'});
+    }
+  }
   if (!(intent.durationSeconds > 0)) {
     sections[1]!.checks.push({ key: 'duration.invalid', severity: 'error', message: `时长 ${intent.durationSeconds} 秒必须大于 0` });
   } else if (caps && caps.maxDuration && intent.durationSeconds > caps.maxDuration) {

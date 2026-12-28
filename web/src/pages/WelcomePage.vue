@@ -40,7 +40,8 @@ onMounted(refresh);
         <div class="panel-body col">
           <h2>{{ t('welcome.freeTitle') }}</h2>
           <p>{{ t('welcome.freeHelp') }}</p>
-          <RouterLink class="button-link primary" to="/projects">{{ t('welcome.freeAction') }}</RouterLink>
+          <RouterLink class="button-link primary" to="/mv">{{ t('mv.fromSong') }} →</RouterLink>
+          <RouterLink class="button-link" to="/projects">{{ t('welcome.freeAction') }}</RouterLink>
         </div>
       </section>
       <section class="panel">

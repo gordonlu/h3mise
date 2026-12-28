@@ -156,7 +156,7 @@ Rules:
 - `apply` is the only writer for delegated actions. Never write beats, plans, or prompts directly to bypass validation.
 - The server never trusts your answer: it re-validates, normalizes, and keeps its own atomic application and idempotency guarantees.
 - `GET /api/ai/requests?status=pending` lists unfinished delegations; `GET /api/ai/requests/{id}` shows the stored result or error. `GET /api/ai/status` reports a `delegation` block.
-- Actions: `plan_shot`, `improve_camera`, `improve_performance`, `brief_to_plan`, `propose_project`, `reality_check`, `continuity_check`, `compile_prompt`, `diagnose_take`, `analyze_take_continuity`, `repair_prompt`, `story_to_beats`, `beats_to_shots`, `auto_director`.
+- Actions: `plan_shot`, `improve_camera`, `improve_performance`, `brief_to_plan`, `propose_project`, `reality_check`, `continuity_check`, `review_join`, `compile_prompt`, `diagnose_take`, `analyze_take_continuity`, `repair_prompt`, `story_to_beats`, `beats_to_shots`, `auto_director`.
 - Deterministic logic (skeleton matching, style resolution, prompt compilation, basic Preflight, camera geometry) is never delegated: rules stay in H3Mise, inference comes from you.
 
 ## Studio Canvas
@@ -194,7 +194,22 @@ Shot Composer is a per-shot 2D stage for placing still layers and previewing a c
 - `bind: true` writes `first_frame` or `last_frame` bindings only when the active provider's `supportedModes` already include that side (`i2va`/`fl2va` for the first frame, `l2va`/`fl2va` for the last). It does not submit a paid render and does not skip Preflight.
 - The preview MP4 is a local 2D rehearsal. Do not describe it as a motion reference that makes MiniMax, or any other video model, follow the p5 camera path. The deterministic placement sentence compiled into the H3 prompt states the same limit.
 
+## Song to MV
+
+- In an empty project follow [the MCP guide](docs/agent-mcp.md). Use plan_mv, write_mv and direct_mv (eight shots per page), inspect_mv and edit_mv. Keep the singer at cast index 0. For original lip sync use an aligned dry stem or local Demucs, and a confirmed audio-length Ref2VA workflow. Never substitute the mix.
+- Review MV timing and cast with `inspect_mv` views `review` and `timing` before applying any proposed changes. Use explicit lyric ends when known. Check every visible actor, including coActors, and provide independent portraits. Only a solo lead story shot can serve as a casting pilot. Inspect paged `checks` before submission.
+- prepare_mv_production materializes and preflights. Review the receipt, approve any casting frame, and require fresh exact-count paid confirmation for each start_mv_production. Resume with mv_production. Mock does not demonstrate lip sync.
+- `shots` commits a plan. `local` also renders a visualizer or moving photos, selects new local Takes and exports using the original master. Neither authorizes provider generation. Preserve any existing edit and user selection.
+
+## AI continuity across edited cuts
+
+- Use `list_continuity_joins` (6 rows, paged) and `scan_continuity` (local job). For one join, pass the incoming clipId and version to `inspect_continuity_join`. The two stills are sampled around the trims before blending. Logged state, image measurements, AI inference and human decisions are distinct.
+- Use `prepare_ai_action` with action `review_join`, body {clipId, version, reviewVersion, locale} and imageMode paths. Inspect every attached image before `apply_ai_result` with persist true and the actual multimodal vision count. Do not report visual results on text-only evidence. Refresh before `decide_continuity`; do not mark human acceptance on the user's behalf. No review submits a render.
+
 ## Timeline, transitions, and picture looks
+
+- For a local cut review use `inspect_cut` by `clipId` or `atSeconds` (5 alternatives by default, at most 12, use `offset` for paging). Request `includePrompt` only for the current shot when revising. Compact MCP discovers these tools through `h3mise_call({discover:"_cut"})`.
+- `preview_cut` with the current revision produces a local proxy. Add clipId for the surrounding joins and takeId/trimIn for an alternate. `wait_background_job` returns a local path. Only `replace_cut` commits the audition. All uses of a Shot change together, retaining edit lengths. Never delete/reappend clips to work around a conflict. Undo with the returned changeSetId via `undo_change_set`. If no version fits, use `create_revision_prompt` with sourceTakeId and compact=true, then the normal single-shot Preflight and approval flow.
 
 - A transition belongs to the INCOMING clip; the first clip has no incoming transition. `none` is a legacy alias of `cut`. Only `fade` and `dissolve` consume overlap.
 - Use the shared helpers in `shared/src/timeline.ts` (`effectiveTransitionDuration`, `effectiveTransitions`, `timelineClipDuration`, `timelineDurationSeconds`) instead of re-deriving durations. UI total time, Film Check, Production overview, and export must all report the same final duration.

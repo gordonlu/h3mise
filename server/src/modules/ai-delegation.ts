@@ -13,6 +13,9 @@ import type { ProjectContext } from '../project-store.js';
 import type { AIService, VisionStatus } from './ai.js';
 import { extractJsonValue } from './ai.js';
 import { advanceAction, decorateResult, prepareAction, stepHasImages, type AdvanceState, type InferenceStep } from './ai-actions.js';
+import { patchMusic } from './music-video.js';
+import { MvError } from './music-analysis.js';
+import { saveVisionReview, ReviewConflict, type VisionReview } from './script-supervisor.js';
 import { createKeyedMutex } from './mutex.js';
 import { nextId } from '../db/ids.js';
 import { createPlanVersion, latestPlan } from './director.js';
@@ -205,6 +208,7 @@ export async function prepareRequest(
   body: Record<string, unknown>,
   modelLabel: string | null,
   imageMode: AiImageMode = 'base64',
+  uiInitiated = false,
 ): Promise<PreparedRequest> {
   const step = await prepareAction(ai, ctx, action, body, { imageMode });
   const hashStep = imageMode === 'paths' ? step : await prepareAction(ai, ctx, action, body, { imageMode: 'paths' });
@@ -214,6 +218,8 @@ export async function prepareRequest(
   const ts = now();
   const effectiveModel = modelLabel && (modelLabel !== GENERIC_AGENT_LABEL || !agentModel) ? modelLabel : agentModel;
   const state: StoredState = { raws: [], extra: {}, pendingJson: step.json, vision: null };
+  if (action === 'review_join') state.extra.saveUiReview = uiInitiated;
+  if (action === 'direct_mv' || action==='write_mv') state.extra.previewOnly = uiInitiated;
   ctx.db.run(
     `INSERT INTO ai_requests (id, action, status, source, model_label, context_hash, body_json, state_json, created_at, updated_at)
      VALUES (?, ?, 'pending', 'agent', ?, ?, ?, ?, ?, ?)`,
@@ -281,8 +287,16 @@ export async function applyResult(
     // side effects between rounds by design, so later rounds would always
     // look stale against the prepare-time snapshot.
     if (state.raws.length === 0) {
-      const first = await prepareAction(ai, ctx, row.action, body, { imageMode: 'paths' });
-      if (contextHash(row.action, body, first) !== row.context_hash) {
+      const first = await prepareAction(ai, ctx, row.action, body, { imageMode: 'paths' }).catch(error => {
+        if (row.action === 'review_join' && error instanceof ReviewConflict) return null;
+        if ((row.action === 'direct_mv'||row.action==='write_mv') && error instanceof MvError) return null;
+        throw error;
+      });
+      if (row.action === 'review_join') {
+        state.extra.imageCount = first?.imageFiles?.length ?? 0;
+        state.extra.vision = vision;
+      }
+      if (!first || contextHash(row.action, body, first) !== row.context_hash) {
         ctx.db.run('UPDATE ai_requests SET status = ?, error = ?, updated_at = ? WHERE id = ?', ['stale', '项目在 prepare 之后已变化', now(), id]);
         throw new AiDelegationError('项目在 prepare 之后已变化，请重新 prepare', 409, 'stale');
       }
@@ -317,6 +331,18 @@ export async function applyResult(
       // UI callers retain their existing preview-only behavior unless they opt in.
       return ctx.db.tx(() => {
         let decorated = decorateResult(row.action, outcome.result, state.vision);
+        if(row.action==='write_mv' && persist && !state.extra.previewOnly) {
+          const value=decorated as {script:unknown};
+          decorated={kind:'mv_story',saved:patchMusic(ctx,{revision:body.revision,script:value.script})};
+        }
+        if (row.action === 'direct_mv' && persist && !state.extra.previewOnly) {
+          const value=decorated as {cuts:unknown};
+          decorated={kind:'mv_directions',saved:patchMusic(ctx,{revision:body.revision,cuts:value.cuts})};
+        }
+        if (row.action === 'review_join' && (persist || state.extra.saveUiReview)) {
+          const value = decorated as { review: VisionReview };
+          decorated = { ...value, saved: saveVisionReview(ctx, body, value.review) };
+        }
         if (persist && decorated && typeof decorated === 'object') {
           const value = decorated as { kind?: string; plan?: DirectorPlan; text?: string };
           if (value.kind === 'director_plan' && value.plan) {

@@ -78,8 +78,10 @@ function goSettings(): void {
           </div>
           <div class="paid-row">
             <span class="paid-k">{{ t('paid.preflight') }}</span>
-            <span class="paid-v" :class="{ bad: store.pending.preflight?.blocked }">
-              {{ store.pending.preflight ? (store.pending.preflight.blocked ? t('paid.preflightBlocked') : t('paid.preflightPass')) : t('paid.preflightNone') }}
+            <span class="paid-v" :class="{ bad: store.pending.preflight?.blocked, 'paid-warn': store.pending.preflight?.hasWarnings }">
+              <template v-if="store.pending.preflight?.hasWarnings && !store.pending.preflight.blocked">{{store.pending.preflight.risk}}</template>
+              <template v-else>{{ store.pending.preflight ? (store.pending.preflight.blocked ? t('paid.preflightBlocked') : t('paid.preflightPass')) : t('paid.preflightNone') }}</template>
+              <small v-if="store.pending.preflight?.risk && !store.pending.preflight.hasWarnings"> · {{store.pending.preflight.risk}}</small>
             </span>
           </div>
           <div v-if="store.pending.estimatedCost" class="paid-row">

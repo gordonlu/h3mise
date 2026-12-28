@@ -11,9 +11,12 @@ import type { RenderQueue } from './render.js';
 import { nextId } from '../db/ids.js';
 import { j, jget } from '../db/sqlite.js';
 import { getStory, listBeats, updateStory } from './story.js';
-import { getShot, listShots, resolveDependentsAfterSelection, updateShot } from './shots.js';
+import { getShot, listShots, updateShot } from './shots.js';
 import { applyBeatProposal, materializeMissingBeatShots } from './story-pipeline.js';
-import { compilePrompt } from './prompt.js';
+import { mvStamp } from './mv-production.js';
+import { MvError } from './music-analysis.js';
+import { currentMv } from './music-video.js';
+import { getPrompt, compilePrompt } from './prompt.js';
 import { intentFromInput, renderIntentHash, runBasicPreflightIntent } from './preflight.js';
 import { listTakes, selectTake } from './takes.js';
 import { addMissingSelectedTakes, exportTimeline, getTimeline, removeClip } from './timeline.js';
@@ -98,6 +101,11 @@ export class AutoProduceService {
     return row ? fromRow(row) : null;
   }
 
+  latestMvRun(p:ProjectContext,revision:string): AutoProduceRun|null {
+    const row=p.db.get<RunRow>("SELECT * FROM auto_produce_runs WHERE json_extract(settings_json,'$.mv.revision')=? ORDER BY rowid DESC LIMIT 1",[revision]);
+    return row?fromRow(row):null;
+  }
+
   getActiveRun(p: ProjectContext): AutoProduceRun | null {
     const row = p.db.get<RunRow>("SELECT * FROM auto_produce_runs WHERE status NOT IN ('succeeded','failed','cancelled') ORDER BY started_at DESC LIMIT 1");
     return row ? fromRow(row) : null;
@@ -171,14 +179,19 @@ export class AutoProduceService {
     if (settings.providerId !== 'mock' && settings.confirmRealProvider !== true) throw new Error('真实生成服务可能产生费用，请在本次开始前明确确认');
     const provider = this.registry.get(settings.providerId);
     if (!provider) throw new Error('生成服务不存在');
-    if (settings.providerId !== 'mock' && !provider.configured) throw new Error('生成服务尚未配置或节点未检测，不能开始一键制作');
+    // MV shots pin their own workflows, which can differ from the active app.
+    const configured=settings.mv ? Object.keys(settings.mv.prompts).every(id=>{
+      const shot=getShot(p,id);
+      return this.registry.get(settings.providerId,shot.h3Mode??'t2va',shot.workflowId)?.configured;
+    }) : provider.configured;
+    if(settings.providerId!=='mock' && !configured) throw new Error('生成服务尚未配置或节点未检测，不能开始一键制作');
     if (!isMegapixelPreset(settings.megapixels)) throw new Error('megapixels必须是0.6、0.8、1.0、1.2、1.4、1.6、1.8、2.0或2.0736');
     const before = listShots(p).map((shot) => this.planShot(p, shot));
     if (before.some((shot) => shot.hasCandidateTake)) throw new Error('已有候选Take，请先选择或拒绝，避免重复付费生成');
     if (before.some((shot) => shot.hasActiveJob)) throw new Error('已有生成任务，请等待并对账现有任务');
     if (before.some((shot) => shot.willRender && !shot.refReady)) throw new Error('现有镜头缺少所选模式需要的参考素材');
-    this.prepareProject(p);
-    const shots = listShots(p);
+    if (!settings.mv) this.prepareProject(p);
+    const shots = listShots(p).filter(s=>!settings.mv?.pilot || settings.mv.prompts[s.id]);
     if (!shots.length) throw new Error('没有可制作的镜头');
     const now = new Date().toISOString();
     const id = nextId(p.db, 'autorun');
@@ -381,12 +394,21 @@ export class AutoProduceService {
           break;
         }
         for (const current of ready) {
+          if (this.getRun(p,runId)?.status==='cancelled') return;
           const existing = p.db.get<{ id: string }>(
             `SELECT id FROM render_jobs WHERE shot_id = ? AND provider = ? AND created_at >= ? ORDER BY created_at DESC LIMIT 1`,
             [current.shotId, run.settings.providerId, run.startedAt],
           );
           if (existing) this.updateShotState(p, runId, current.shotId, { state: 'rendering', renderJobId: existing.id, attempts: Math.max(1, current.attempts) });
           else await this.submitShot(p, runId, current);
+          if(run.settings.mv && this.getRun(p,runId)?.failedShots) {
+            for(const item of pending) {
+              if(this.getRun(p,runId)?.shots.find(s=>s.shotId===item.shotId)?.state==='pending') {
+                this.updateShotState(p,runId,item.shotId,{state:'failed',error:'mv.stopped'});
+              }
+            }
+            break;
+          }
         }
         await this.waitForAll(p, runId);
       }
@@ -397,6 +419,16 @@ export class AutoProduceService {
         this.emit(runId, 'failed'); return;
       }
 
+      if(run.settings.mv) {
+        const d=currentMv(p,run.settings.mv.revision);
+        if(run.settings.mv.pilot) {
+          this.patch(p,runId,{status:'succeeded',currentStep:'mv.castReview',finishedAt:new Date().toISOString()});
+          this.emit(runId,'succeeded');
+          return;
+        }
+        const timeline=getTimeline(p);
+        if(timeline.masterAudioLineId!==d.masterId || timeline.clips.some((c,i)=>c.shotId!==d.cuts[i]?.shotId)) throw new MvError('stale');
+      }
       this.patch(p, runId, { status: 'assembling', currentStep: '正在把选定Take加入原有时间线…' });
       this.emit(runId, 'assembling');
       for (const clip of getTimeline(p).clips) {
@@ -430,8 +462,16 @@ export class AutoProduceService {
       const run = this.getRun(p, runId)!;
       const shot = getShot(p, item.shotId);
       const mode: H3Mode = shot.h3Mode ?? 't2va';
+      if(run.settings.mv && shot.aspectRatio!==run.settings.aspectRatio) throw new MvError('stale');
       if (shot.aspectRatio !== run.settings.aspectRatio) updateShot(p, shot.id, { aspectRatio: run.settings.aspectRatio });
-      const prompt = compilePrompt(p, shot.id, mode, shot.durationSeconds);
+      const mv=run.settings.mv;
+      const approved=mv?.prompts[shot.id];
+      if(mv) {
+        currentMv(p,mv.revision);
+        if(!approved || mvStamp(p,this.registry,shot.id,run.settings.providerId)!==approved.stamp ||
+           listTakes(p,shot.id).some(t=>t.status!=='rejected')) throw new MvError('stale');
+      }
+      const prompt = approved?getPrompt(p,approved.id):compilePrompt(p, shot.id, mode, shot.durationSeconds);
       const intent = await intentFromInput(p, this.registry, { shotId: shot.id, promptVersionId: prompt.id, providerId: run.settings.providerId, mode, aspectRatio: run.settings.aspectRatio, megapixels: run.settings.megapixels });
       const preflight = await runBasicPreflightIntent(p, this.registry, intent);
       if (preflight.blocked) {
@@ -442,6 +482,8 @@ export class AutoProduceService {
       const profileRef = run.settings.providerId === 'comfyui'
         ? { appId: `comfyui:${comfy.clientId}`, checkedAt: comfy.verification.checkedAt }
         : { appId: rh?.appId ?? run.settings.providerId, checkedAt: rh?.verification.checkedAt ?? null };
+      if(this.getRun(p,runId)?.status==='cancelled') return;
+      if(approved && (mvStamp(p,this.registry,shot.id,run.settings.providerId)!==approved.stamp || listTakes(p,shot.id).some(t=>t.status!=='rejected'))) throw new MvError('stale');
       const job = await this.queue.submitDetached({
         projectId: p.meta.id, shotId: shot.id, promptVersionId: prompt.id, provider: run.settings.providerId,
         request: {
@@ -482,8 +524,8 @@ export class AutoProduceService {
         if (manual) return { ...shot, state: 'done' as const, takeId: manual.id, error: null };
         const result = job.take_id ? listTakes(p, shot.shotId).find((take) => take.id === job.take_id) : undefined;
         if (!result) return { ...shot, state: 'failed' as const, error: '生成完成但没有Take' };
+        if (run.settings.mv && result.status==='rejected') return {...shot,state:'failed' as const,error:'mv.candidate'};
         selectTake(p, result.id, this.bus);
-        resolveDependentsAfterSelection(p, shot.shotId);
         return { ...shot, state: 'done' as const, takeId: result.id, error: null };
       });
       this.patch(p, runId, { shots, currentStep: `正在生成镜头，已完成${shots.filter((shot) => shot.state === 'done' || shot.state === 'skipped').length}/${shots.length}` });

@@ -8,6 +8,7 @@ import type { ProjectGuideSummary } from '@h3mise/shared';
 import { useProjectStore } from '../stores/project';
 import { useRenderStore } from '../stores/render';
 import { useAiStore } from '../stores/ai';
+import { expandedWorkspace, toggleWorkspace } from '../stores/workspace';
 import { useThemeStore } from '../stores/theme';
 import { locale, setLocale, t } from '../stores/locale';
 
@@ -41,6 +42,8 @@ onUnmounted(() => document.removeEventListener('mousedown', onClickOutside));
 
 // --- icons: stroke paths drawn on a 24x24 canvas ---------------------------
 const ICONS: Record<string, string[]> = {
+  music: ['M9 17V5l11-2v12','M9 9l11-2','M9 17a3 2.5 0 1 1-6 0 3 2.5 0 0 1 6 0','M20 15a3 2.5 0 1 1-6 0 3 2.5 0 0 1 6 0'],
+  more: ['M4 12h2','M11 12h2','M18 12h2'],
   story: ['M6 3h8l4 4v14H6z', 'M14 3v4h4', 'M9 12h6', 'M9 16h6'],
   shots: ['M3 6h18v12H3z', 'M7 6v12', 'M17 6v12', 'M3 10h4', 'M3 14h4', 'M17 10h4', 'M17 14h4'],
   assets: ['M3 7h6l2 2h10v10H3z', 'M3 7V5h6l1 2'],
@@ -89,6 +92,7 @@ const sections = computed(() => [
     label: t('nav.workspace'),
     items: [
       { to: '/studio', label: t('studio.title'), icon: 'studio', beta: true },
+      { to: '/mv', label: t('mv.title'), icon:'music' },
       { to: '/library', label: t('nav.sharedLibrary'), icon: 'library' },
     ] as NavItem[],
   },
@@ -120,12 +124,17 @@ const sections = computed(() => [
   },
 ]);
 
+const extended = new Set(['/library','/storyboard','/assets?tab=media','/quick']);
+const navigation = computed(()=> sections.value.map(section=>({
+  ...section, items:section.items.filter(item=>expandedWorkspace.value || !extended.has(item.to) || isActive(item.to)),
+})));
+
 const attention = computed(() => props.guide?.attention ?? null);
 const showSideNext = computed(() => Boolean(
   project.current
   && attention.value
   && !route.path.startsWith('/shots/')
-  && route.path !== '/production',
+  && route.path !== '/production' && route.path !== '/mv' && expandedWorkspace.value,
 ));
 const activeJobs = computed(() => render.jobs.filter((j) => ['LOCAL_QUEUED', 'UPLOADING', 'SUBMITTING', 'QUEUED', 'RUNNING', 'DOWNLOADING'].includes(j.status)).length);
 
@@ -188,7 +197,7 @@ async function pickProject(id: string): Promise<void> {
     </template>
     <div v-else class="side-empty muted">{{ t('nav.sideNoProject') }}</div>
 
-    <nav v-for="section in sections" :key="section.key" class="side-section" :aria-label="section.label">
+    <nav v-for="section in navigation" :key="section.key" class="side-section" :aria-label="section.label">
       <div class="side-section-label">{{ section.label }}</div>
       <router-link
         v-for="item in section.items"
@@ -208,6 +217,11 @@ async function pickProject(id: string): Promise<void> {
       </router-link>
     </nav>
 
+    <button class="side-util workspace-switch" data-testid="workspace-switch" :aria-pressed="expandedWorkspace"
+      :aria-label="t(expandedWorkspace?'mv.less':'mv.more')" :title="t(expandedWorkspace?'mv.less':'mv.more')" @click="toggleWorkspace">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path v-for="d in ICONS.more" :key="d" :d="d" /></svg>
+      <span>{{ t(expandedWorkspace?'mv.less':'mv.more') }}</span>
+    </button>
     <div class="side-spacer" />
 
     <template v-if="project.current">
@@ -391,6 +405,8 @@ async function pickProject(id: string): Promise<void> {
 .side-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 .side-warn { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--bad); }
 
+.workspace-switch { margin-top: 6px; color:var(--text-2); }
+.workspace-switch[aria-pressed=true] { background:var(--accent-soft); color:var(--accent-text); }
 .side-spacer { flex: 1; min-height: 8px; }
 
 .side-next {

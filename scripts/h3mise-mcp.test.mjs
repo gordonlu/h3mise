@@ -77,6 +77,10 @@ test('MCP exposes agent inference and compact render tracking without paid calls
       if (/^\/api\/takes\/[^/]+\/select$/.test(req.url) && req.method === 'POST') { res.end(JSON.stringify({ id: 'take-1', status: 'selected' })); return; }
       if (/^\/api\/takes\/[^/]+\/reject$/.test(req.url) && req.method === 'POST') { res.end(JSON.stringify({ id: 'take-1', status: 'rejected' })); return; }
       if (req.url === '/api/timeline/quick-build' && req.method === 'POST') { res.end(JSON.stringify({ added: 60, clips: [] })); return; }
+      if (req.url.startsWith('/api/timeline/cut')) { res.end('{"revision":"rev","clipId":"clip-1"}'); return; }
+      if (req.url === '/api/timeline/preview') { res.end('{"jobId":"preview-1"}'); return; }
+      if (req.url === '/api/timeline/replace') { res.end('{"changeSetId":"chg-1"}'); return; }
+      if (req.url === '/api/jobs/preview-1') { res.end('{"kind":"timeline.preview","status":"done","result":{"relPath":"cache/p.mp4","absolutePath":"/tmp/p.mp4"}}'); return; }
       if (req.url === '/api/timeline' && req.method === 'GET') { res.end(JSON.stringify({ clips: [] })); return; }
       if (req.url === '/api/film-check' && req.method === 'GET') { res.end(JSON.stringify({ canExport: true })); return; }
       if (req.url === '/api/timeline/export' && req.method === 'POST') { res.end(JSON.stringify({ jobId: 'export-1', status: 'running' })); return; }
@@ -107,7 +111,7 @@ test('MCP exposes agent inference and compact render tracking without paid calls
   try {
     const listed = await rpc('tools/list');
     for (const name of ['prepare_take_review', 'inspect_render_jobs', 'wait_render_job', 'get_auto_produce_plan', 'start_auto_produce', 'wait_auto_produce', 'prepare_ai_action', 'apply_ai_result', 'agent_session', 'inspect_ai_requests', 'create_shot', 'ensure_service', 'get_provider_profile', 'upsert_workflow', 'verify_workflow', 'set_active_workflow', 'preview_workflow_payload',
-      'get_production_cockpit', 'export_production_handoff', 'apply_story_plan', 'bulk_create_shots', 'bulk_update_shots', 'bulk_import_media', 'bulk_create_bindings', 'get_render_batch_plan', 'prepare_render_batch', 'submit_render_batch', 'wait_render_jobs', 'list_review_queue', 'select_take', 'reject_take', 'select_takes', 'get_timeline', 'quick_build_timeline', 'add_timeline_clip', 'run_film_check', 'export_timeline', 'wait_background_job', 'list_timeline_exports',
+      'get_production_cockpit', 'export_production_handoff', 'apply_story_plan', 'bulk_create_shots', 'bulk_update_shots', 'bulk_import_media', 'bulk_create_bindings', 'get_render_batch_plan', 'prepare_render_batch', 'submit_render_batch', 'wait_render_jobs', 'list_review_queue', 'select_take', 'reject_take', 'select_takes', 'inspect_cut', 'preview_cut', 'replace_cut', 'plan_mv', 'inspect_mv', 'edit_mv', 'build_mv', 'list_continuity_joins', 'inspect_continuity_join', 'decide_continuity', 'scan_continuity', 'get_timeline', 'quick_build_timeline', 'add_timeline_clip', 'run_film_check', 'export_timeline', 'wait_background_job', 'list_timeline_exports',
       'list_change_history', 'get_change_set', 'undo_change_set', 'get_impact_analysis', 'preview_change_impact', 'remake_shots', 'get_production_plan', 'save_production_plan', 'update_production_plan_item', 'approve_production_plan',
       'search_library', 'list_library', 'get_library_item', 'publish_to_library', 'import_library_item', 'update_library_item', 'delete_library_item'])
       assert.ok(listed.tools.some(tool => tool.name === name), `missing tool ${name}`);
@@ -235,6 +239,59 @@ test('MCP exposes agent inference and compact render tracking without paid calls
 
     const timeline = JSON.parse((await call('get_timeline', {})).content[0].text);
     assert.deepEqual(timeline.clips, []);
+    const join = {clipId:'clip-2', version:'stamp'};
+    await call('list_continuity_joins', {filter:'open',limit:3,offset:2});
+    assert.ok(paths.includes('GET /api/continuity/joins?filter=open&offset=2&limit=3'));
+    await call('scan_continuity', join);
+    assert.deepEqual(bodies.at(-1),{method:'POST',url:'/api/continuity/scan',body:join});
+    await call('inspect_continuity_join',join);
+    assert.ok(paths.includes('GET /api/continuity/join?clipId=clip-2&version=stamp&paths=1'));
+    const decision = {...join,reviewVersion:'v1',findingId:'flag',decision:'ignored'};
+    await call('decide_continuity',decision);
+    assert.deepEqual(bodies.at(-1),{method:'POST',url:'/api/continuity/decision',body:decision});
+    assert.equal((await call('decide_continuity',join)).isError,true);
+    const prepare = listed.tools.find(t=>t.name==='prepare_ai_action');
+    assert.ok(prepare.inputSchema.properties.action.enum.includes('review_join'));
+    assert.ok(prepare.inputSchema.properties.action.enum.includes('direct_mv'));
+    assert.ok(prepare.inputSchema.properties.action.enum.includes('write_mv'));
+    await call('mv_production',{runId:'run-2'});
+    assert.equal(paths.at(-1),'GET /api/mv/production/run-2');
+    await call('prepare_mv_production',{providerId:'mock',revision:'v',megapixels:0.6});
+    assert.equal(paths.at(-1),'POST /api/mv/prepare');
+    await call('start_mv_production',{token:'test',expectedJobs:2});
+    assert.deepEqual(bodies.at(-1),{method:'POST',url:'/api/mv/production/start',body:{token:'test',expectedJobs:2}});
+    await call('separate_mv_vocals',{revision:'v'});
+    assert.equal(paths.at(-1),'POST /api/mv/separate');
+    await call('plan_mv',{assetId:'song',title:'MV',projectId:'proj-1'});
+    assert.deepEqual(bodies.at(-1),{method:'POST',url:'/api/mv/analyze',body:{projectId:'proj-1',config:{assetId:'song',title:'MV'}}});
+    await call('inspect_mv',{view:'lyrics',offset:4,limit:2});
+    assert.equal(paths.at(-1),'GET /api/mv/plan?view=lyrics&limit=2&offset=4');
+    await call('inspect_mv',{view:'review',code:'tail',offset:5});
+    assert.equal(paths.at(-1),'GET /api/mv/plan?view=review&offset=5&code=tail');
+    await call('inspect_mv',{view:'timing'});
+    assert.equal(paths.at(-1),'GET /api/mv/plan?view=timing');
+    await call('inspect_mv',{view:'checks',level:'error',limit:3});
+    assert.equal(paths.at(-1),'GET /api/mv/checks?limit=3&level=error');
+    const delta={revision:'rev',cuts:[{index:1,role:'sing',coActors:[1]}],portraits:[{actor:1,image:'img'}],
+      sections:[{from:1,to:3,section:'verse'}],lineEdits:[{index:2,end:9}],alignPhrases:true};
+    await call('edit_mv',delta);
+    assert.deepEqual(bodies.at(-1),{method:'PATCH',url:'/api/mv/plan',body:delta});
+    await call('build_mv',{revision:'rev',mode:'shots'});
+    assert.equal(paths.at(-1),'POST /api/mv/apply');
+    await call('build_mv',{revision:'rev',mode:'local'});
+    assert.equal(paths.at(-1),'POST /api/mv/local');
+    assert.equal((await call('build_mv',{revision:'rev',mode:'paid'})).isError,true);
+    const cut = JSON.parse((await call('inspect_cut', { atSeconds: 12, limit: 3 })).content[0].text);
+    assert.ok(paths.includes('GET /api/timeline/cut?atSeconds=12&limit=3'));
+    const edit = { ...cut, takeId: 'take-2', trimIn: 0 };
+    assert.deepEqual(JSON.parse((await call('preview_cut', edit)).content[0].text), { jobId: 'preview-1' });
+    assert.deepEqual(bodies.at(-1).body, edit);
+    const preview = JSON.parse((await call('wait_background_job', { jobId: 'preview-1' })).content[0].text);
+    assert.equal(preview.job.result.absolutePath, '/tmp/p.mp4');
+    assert.ok(!preview.exportRelPath);
+    assert.equal((await call('replace_cut', { clipId: 'clip-1', takeId: 'take-2' })).isError, true);
+    assert.deepEqual(JSON.parse((await call('replace_cut', edit)).content[0].text), { changeSetId: 'chg-1' });
+    assert.deepEqual(bodies.at(-1).body, edit);
     const built = JSON.parse((await call('quick_build_timeline', {})).content[0].text);
     assert.equal(built.added, 60);
     await call('add_timeline_clip', { shotId: 's1', takeId: 't1' });
@@ -365,6 +422,10 @@ test('MCP compact profile exposes 10 core tools plus h3mise_call dynamic dispatc
     assert.ok(names.includes('sync_project_spec'));
     assert.ok(names.includes('run_agent_pipeline'));
     assert.ok(names.includes('h3mise_call'));
+    await send('tools/call', { name: 'h3mise_call', arguments: { tool: 'inspect_cut', args: { clipId: 'clip-1', offset: 5 } } });
+    assert.ok(paths.includes('GET /api/timeline/cut?clipId=clip-1&offset=5'));
+    await send('tools/call', { name: 'h3mise_call', arguments: { tool: 'list_continuity_joins', args: {} } });
+    assert.ok(paths.includes('GET /api/continuity/joins'));
     const res = await send('tools/call', { name: 'h3mise_call', arguments: { tool: 'list_projects', args: {} } });
     assert.ok(!res.result.isError);
     assert.ok(paths.includes('GET /api/projects'));

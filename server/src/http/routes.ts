@@ -43,9 +43,15 @@ import * as productionPlanMod from '../modules/production-plan.js';
 import * as libraryMod from '../modules/library.js';
 import { submitRender, RenderSubmitError, expectedBatchJobsError } from '../modules/render-submission.js';
 import * as takesMod from '../modules/takes.js';
+import * as supervisor from '../modules/script-supervisor.js';
 import * as continuityMod from '../modules/continuity.js';
+import { inspectCut, planCut, previewCut, reviewTimeline } from '../modules/cut-review.js';
 import * as timelineMod from '../modules/timeline.js';
 import * as audioLinesMod from '../modules/audio-lines.js';
+import * as music from '../modules/music-video.js';
+import { compactMvRun,prepareMvProduction,mvWorkflows,assertReady,separateMv,type MvApproval } from '../modules/mv-production.js';
+import { MvError } from '../modules/music-analysis.js';
+import { renderMusic } from '../modules/music-render.js';
 import * as mediaMod from '../modules/media.js';
 import * as aiActions from '../modules/ai-actions.js';
 import * as delegationMod from '../modules/ai-delegation.js';
@@ -79,6 +85,7 @@ type App = Hono<{ Variables: { services: AppServices } }>;
 
 export function buildRoutes(services: AppServices): App {
   const app = new Hono<{ Variables: { services: AppServices } }>();
+  const musicJobs = new Map<string,string>();
   const requestProjects = new WeakMap<Context, import('../project-store.js').ProjectContext | null>();
   app.use('*', async (c, next) => {
     c.set('services', services);
@@ -334,7 +341,12 @@ export function buildRoutes(services: AppServices): App {
   // --- change history + safe undo ---------------------------------------
   app.get('/api/agent/changes', (c) => {
     const limit = Number(c.req.query('limit') ?? 100);
-    return c.json({ changes: changeHistoryMod.listChangeSets(p(c), Number.isFinite(limit) ? limit : 100) });
+    const changes = changeHistoryMod.listChangeSets(p(c), Number.isFinite(limit) ? limit : 100);
+    if (c.req.query('compact') === '1') {
+      return c.json({ changes: changes.map(({ id, kind, summary, source, createdAt, undoable, status, items }) =>
+        ({ id, kind, summary: summary.slice(0, 160), source, createdAt, undoable, status, count: items.length })) });
+    }
+    return c.json({ changes });
   });
   app.get('/api/agent/changes/:id', (c) => {
     const change = changeHistoryMod.getChangeSet(p(c), c.req.param('id'));
@@ -623,6 +635,7 @@ export function buildRoutes(services: AppServices): App {
     const body = await c.req.json();
     try {
       const ctx = p(c);
+      if (musicJobs.has(ctx.meta.id)) return c.json({error:'mv.busy',code:'busy'},409);
       const run = services.auto.start(ctx, {
         providerId: body.providerId ?? 'mock',
         aspectRatio: String(body.aspectRatio ?? ctx.config.default_aspect_ratio),
@@ -1711,27 +1724,15 @@ export function buildRoutes(services: AppServices): App {
   app.post('/api/takes/:id/select', (c) => {
     const ctx = p(c);
     const takeId = c.req.param('id');
-    const target = takesMod.getTake(ctx, takeId);
-    const previousSelected = takesMod.listTakes(ctx, target.shotId).find((take) => take.status === 'selected') ?? null;
-    const take = takesMod.selectTake(ctx, takeId, services.bus);
-    // P1: a reselect invalidates the shot's old clips (old take is no longer
-    // selected; the timeline must never export it).
-    timelineMod.invalidateShotClips(ctx, take.shotId);
-    shotsMod.resolveDependentsAfterSelection(ctx, take.shotId);
-    const actor = changeHistoryMod.actorFromRequest(c);
-    changeHistoryMod.recordChangeSet(ctx, {
-      source: actor.source, actor: actor.actor, kind: 'select_take',
-      summary: `镜头 ${take.shotId} 选择 Take ${take.id}`,
-      items: [{
-        entityType: 'takeSelection', entityId: take.shotId, action: 'update', label: `${take.shotId} → ${take.id}`,
-        before: { takeId: previousSelected?.id ?? null }, after: { takeId: take.id },
-      }],
-    });
-    services.bus.emit({ type: 'project.updated' });
+    const { take, changeSetId } = changeHistoryMod.selectWithHistory(ctx, takeId, changeHistoryMod.actorFromRequest(c));
+    if (changeSetId) {
+      services.bus.emit({ type: 'take.selected', takeId, shotId: take.shotId });
+      services.bus.emit({ type: 'project.updated' });
+    }
     return c.json(take);
   });
   // Batch take selection for agent review checkpoints. Each selection runs
-  // the exact same side effects as the single route (clip invalidation and
+  // the exact same side effects as the single route (in-place relinking and
   // dependent-frame resolution); one bad item never aborts the whole batch.
   app.post('/api/takes/batch-select', async (c) => {
     const ctx = p(c);
@@ -1743,43 +1744,42 @@ export function buildRoutes(services: AppServices): App {
     if (Array.isArray(body.selections)) entries = body.selections;
     else if (Array.isArray(body.takeIds)) entries = body.takeIds.map((takeId) => ({ takeId }));
     else return c.json({ error: 'provide selections[] or takeIds[]' }, 400);
-    const selected = [];
-    const skipped = [];
+    const selected: Array<{ shotId: string; takeId: string; status: 'selected' }> = [];
+    const skipped: Array<{ shotId?: unknown; takeId?: unknown; reason: string }> = [];
     const journalItems: changeHistoryMod.ChangeItem[] = [];
-    for (const entry of entries) {
-      try {
-        let takeId = typeof entry.takeId === 'string' ? entry.takeId : '';
-        let shotIdForLookup = typeof entry.shotId === 'string' ? entry.shotId : '';
-        if (!takeId && shotIdForLookup) {
-          takeId = takesMod.listTakes(ctx, shotIdForLookup).filter((take) => take.status === 'candidate').at(-1)?.id ?? '';
+    ctx.db.tx(() => {
+      for (const entry of entries) {
+        ctx.db.exec('SAVEPOINT select_item');
+        try {
+          let takeId = typeof entry.takeId === 'string' ? entry.takeId : '';
+          const shotIdForLookup = typeof entry.shotId === 'string' ? entry.shotId : '';
+          if (!takeId && shotIdForLookup) {
+            takeId = takesMod.listTakes(ctx, shotIdForLookup).filter((take) => take.status === 'candidate').at(-1)?.id ?? '';
+          }
+          if (!takeId) throw new Error('takeId is required');
+          const targetTake = takesMod.getTake(ctx, takeId);
+          if (shotIdForLookup && shotIdForLookup !== targetTake.shotId) {
+            throw new Error(`take ${takeId} belongs to ${targetTake.shotId}, not ${shotIdForLookup}`);
+          }
+          const item = takesMod.selectInTransaction(ctx, takeId);
+          if (item) journalItems.push(item);
+          selected.push({ shotId: targetTake.shotId, takeId, status: 'selected' });
+        } catch (error) {
+          ctx.db.exec('ROLLBACK TO select_item');
+          skipped.push({ ...entry, reason: error instanceof Error ? error.message : String(error) });
+        } finally {
+          ctx.db.exec('RELEASE select_item');
         }
-        if (!takeId) throw new Error('takeId is required');
-        const targetTake = takesMod.getTake(ctx, takeId);
-        if (shotIdForLookup && shotIdForLookup !== targetTake.shotId) {
-          throw new Error(`take ${takeId} belongs to ${targetTake.shotId}, not ${shotIdForLookup}`);
-        }
-        shotIdForLookup = targetTake.shotId;
-        const previousSelected = takesMod.listTakes(ctx, shotIdForLookup).find((take) => take.status === 'selected') ?? null;
-        const take = takesMod.selectTake(ctx, takeId, services.bus);
-        timelineMod.invalidateShotClips(ctx, take.shotId);
-        shotsMod.resolveDependentsAfterSelection(ctx, take.shotId);
-        selected.push({ shotId: take.shotId, takeId: take.id, status: take.status });
-        journalItems.push({
-          entityType: 'takeSelection', entityId: take.shotId, action: 'update', label: `${take.shotId} → ${take.id}`,
-          before: { takeId: previousSelected?.id ?? null }, after: { takeId: take.id },
-        });
-      } catch (error) {
-        skipped.push({ ...entry, reason: error instanceof Error ? error.message : String(error) });
       }
-    }
-    const actor = changeHistoryMod.actorFromRequest(c);
-    if (journalItems.length) {
-      changeHistoryMod.recordChangeSet(ctx, {
-        source: actor.source, actor: actor.actor, kind: 'select_takes',
-        summary: `批量选择 ${journalItems.length} 个镜头的 Take`,
-        items: journalItems,
-      });
-    }
+      const actor = changeHistoryMod.actorFromRequest(c);
+      if (journalItems.length) {
+        changeHistoryMod.recordChangeSet(ctx, {
+          source: actor.source, actor: actor.actor, kind: 'select_takes',
+          summary: `批量选择 ${journalItems.length} 个镜头的 Take`,
+          items: journalItems,
+        });
+      }
+    });
     services.bus.emit({ type: 'project.updated' });
     return c.json({ selectedCount: selected.length, skippedCount: skipped.length, selected, skipped });
   });
@@ -1816,15 +1816,56 @@ export function buildRoutes(services: AppServices): App {
     const ctx = p(c);
     const body = await c.req.json();
     const state = body.state ?? continuityMod.emptyVisualState();
-    const result = continuityMod.selectTakeAndCommit(ctx, c.req.param('id'), state, services.bus);
-    timelineMod.invalidateShotClips(ctx, result.take.shotId);
-    shotsMod.resolveDependentsAfterSelection(ctx, result.take.shotId);
+    const takeId = c.req.param('id');
+    const target = takesMod.getTake(ctx, takeId);
+    let entry: ReturnType<typeof continuityMod.commitContinuity> | undefined;
+    const { take, changeSetId } = changeHistoryMod.selectWithHistory(ctx, takeId, changeHistoryMod.actorFromRequest(c), {
+      onSelected: () => {
+        entry = continuityMod.commitContinuity(ctx, { shotId: target.shotId, scope: 'visual', kind: 'actual', sourceTakeId: takeId, state });
+      },
+    });
+    if (changeSetId) services.bus.emit({ type: 'take.selected', takeId, shotId: take.shotId });
+    services.bus.emit({ type: 'continuity.committed', shotId: take.shotId, scope: 'visual' });
     services.bus.emit({ type: 'project.updated' });
-    return c.json(result);
+    return c.json({ take, entry });
   });
 
   // --- continuity ----------------------------------------------------------
 
+  app.get('/api/continuity/joins', c => c.json(supervisor.listJoins(p(c), c.req.query())));
+  app.get('/api/continuity/join', c => {
+    const ctx = p(c);
+    const pair = supervisor.findJoin(ctx, c.req.query('clipId'), c.req.query('version'));
+    const detail = supervisor.joinDetail(pair);
+    const ready = supervisor.evidenceReady(ctx, pair);
+    const paths = c.req.query('paths') === '1';
+    for (const side of [detail.left, detail.right]) {
+      if (!ready) delete side.frame;
+      if (paths && side.frame) side.frame = ctx.resolveProjectPath(side.frame);
+      if (paths && side.reference) side.reference = ctx.resolveProjectPath(side.reference);
+    }
+    return c.json({ ...detail, frames: ready });
+  });
+  app.post('/api/continuity/scan', async c => {
+    const ctx = p(c);
+    const body = await c.req.json().catch(() => null);
+    if (!body || typeof body !== 'object') throw new supervisor.ReviewConflict('invalid');
+    const pairs = body.clipId !== undefined || body.version !== undefined
+      ? [supervisor.findJoin(ctx, body.clipId, body.version)] : supervisor.joins(ctx);
+    const job = services.jobs.start('continuity.scan', 'Continuity · FFmpeg', async update => {
+      ctx.retain();
+      try {
+        return await supervisor.scanJoins(ctx, services.ffmpeg, pairs, progress => update({ progress }));
+      } finally { ctx.release(); }
+    });
+    return c.json({ jobId: job.id, total: pairs.length }, 202);
+  });
+  app.post('/api/continuity/decision', async c => {
+    const ctx = p(c);
+    const body = await c.req.json();
+    if (!body || typeof body !== 'object') throw new supervisor.ReviewConflict('invalid');
+    return c.json(ctx.db.tx(() => supervisor.decideJoin(ctx, body)));
+  });
   app.get('/api/continuity', (c) => {
     const shotId = c.req.query('shotId');
     return c.json(continuityMod.listContinuity(p(c), shotId || undefined));
@@ -1883,13 +1924,135 @@ export function buildRoutes(services: AppServices): App {
     return c.json(audioLinesMod.setShotAudioSegments(p(c), c.req.param('id'), ids));
   });
 
+  // Music plans are free, episode-scoped, versioned drafts. Rendering here is
+  // exclusively local. Actual model jobs use the existing production gates.
+  const approvals=new Map<string,MvApproval>();
+  app.get('/api/mv/production',c=>{
+    const ctx=p(c);
+    const revision=music.getMv(ctx)?.revision;
+    const run=revision?services.auto.latestMvRun(ctx,revision):null;
+    return c.json({workflows:mvWorkflows(services.providers),separator:!!process.env.H3MISE_DEMUCS_REPO,
+      ready:services.providers.providerMode==='runninghub' && services.providers.runningHubKeyPresent,run:run?compactMvRun(run):null});
+  });
+  app.get('/api/mv/checks',c=>{
+    const ctx=p(c),a=approvals.get(ctx.meta.id);
+    const {offset='0',limit='5',code,level}=c.req.query();
+    if(!a || a.expires<Date.now() || (c.req.query('token') && c.req.query('token')!==a.receipt.token))throw new MvError('stale');
+    music.currentMv(ctx,a.settings.mv!.revision);
+    const start=Number(offset),size=Number(limit);
+    if(!Number.isSafeInteger(start)||start<0||!Number.isInteger(size)||size<1||size>12)throw new MvError('invalid');
+    const items=a.findings.filter(x=>(!code||x.code===code)&&(!level||x.level===level));
+    return c.json({total:items.length,items:items.slice(start,start+size),nextOffset:start+size<items.length?start+size:null});
+  });
+  app.get('/api/mv/production/:id',c=>{
+    const run=services.auto.getRun(p(c),c.req.param('id'));
+    if(!run?.settings.mv) throw new MvError('stale');
+    return c.json(compactMvRun(run));
+  });
+  app.post('/api/mv/production/start',async c=>{
+    const ctx=p(c), body=await c.req.json();
+    if(musicJobs.has(ctx.meta.id)) throw new MvError('busy');
+    const approval=approvals.get(ctx.meta.id);
+    if(!approval || approval.receipt.token!==body.token || body.expectedJobs!==approval.receipt.expectedJobs) throw new MvError('stale');
+    if(approval.settings.providerId!=='mock' && body.confirmPaid!==true) throw new MvError('confirmPaid');
+    assertReady(ctx,services.providers,approval);
+    approvals.delete(ctx.meta.id);
+    return c.json(compactMvRun(services.auto.start(ctx,{...approval.settings,confirmRealProvider:body.confirmPaid===true})),202);
+  });
+  app.get('/api/mv', c => {
+    const ctx=p(c);
+    return c.json({plan:music.getMv(ctx), available:music.mvAvailable(ctx), jobId:musicJobs.get(ctx.meta.id)??null});
+  });
+  app.get('/api/mv/plan', c => {
+    const ctx=p(c);
+    return c.json({...music.inspectMv(ctx,c.req.query(),c.req.query('view')==='review'?mvWorkflows(services.providers):[]),jobId:musicJobs.get(ctx.meta.id)??null});
+  });
+  app.patch('/api/mv/plan',async c=>{
+    const ctx=p(c), input=await c.req.json();
+    if (musicJobs.has(ctx.meta.id)) throw new MvError('busy');
+    const wave=typeof input?.vocal==='string'?await music.vocalEnvelope(ctx,services.ffmpeg,input.vocal,music.currentMv(ctx,input.revision).duration):undefined;
+    if(musicJobs.has(ctx.meta.id))throw new MvError('busy');
+    return c.json(ctx.db.tx(()=>music.patchMusic(ctx,input,wave)));
+  });
+  app.post('/api/mv/:operation', async c=>{
+    const ctx=p(c), body=await c.req.json();
+    const op=c.req.param('operation');
+    if(!['analyze','apply','local','separate','prepare'].includes(op) || !body || typeof body!=='object') throw new MvError('invalid');
+    if(body.projectId!==undefined && body.projectId!==ctx.meta.id) throw new MvError('stale');
+    if(musicJobs.has(ctx.meta.id) || services.auto.getActiveRun(ctx)) throw new MvError('busy');
+    if(op!=='analyze') music.currentMv(ctx,body.revision);
+    const job=services.jobs.start('mv.'+op,'MV · '+op,async update=>{
+      ctx.retain();
+      const progress=(value:number)=>update({progress:value});
+      try {
+        await Promise.resolve();
+        if(op==='analyze') return await music.planMusic(ctx, services.ffmpeg, body.config,body.revision);
+        if(op==='separate') return await separateMv(ctx,services.ffmpeg,body.revision);
+        if(op==='prepare') {
+          approvals.delete(ctx.meta.id);
+          const approval=await prepareMvProduction(ctx,services.ffmpeg,services.providers,body,progress);
+          approvals.set(ctx.meta.id,approval);
+          return approval.receipt;
+        }
+        if(op==='local') {
+          const d=music.currentMv(ctx,body.revision);
+          if (!d.exportPath && d.config.captions && d.lines.length && !(await services.ffmpeg.availableFilters()).has('ass')) {
+            throw new MvError('subtitles');
+          }
+        }
+        const receipt=await music.applyMusic(ctx,services.ffmpeg,body.revision,op==='local'?n=>progress(n*0.1):progress);
+        if(op==='apply') return receipt;
+        const result=await renderMusic(ctx,services.ffmpeg,body.revision,n=>progress(0.1+n*0.9));
+        return {...result,absolutePath:ctx.resolveProjectPath(result.relPath)};
+      } finally {
+        musicJobs.delete(ctx.meta.id);
+        services.bus.emit({type:'project.updated'});
+        ctx.release();
+      }
+    });
+    musicJobs.set(ctx.meta.id,job.id);
+    return c.json({jobId:job.id},202);
+  });
+
   // --- timeline ------------------------------------------------------------
 
   app.get('/api/timeline', (c) => c.json(timelineMod.getTimeline(p(c))));
+  app.get('/api/timeline/review', (c) => c.json(reviewTimeline(p(c))));
+  app.get('/api/timeline/cut', (c) => c.json(inspectCut(p(c), c.req.query())));
+  app.post('/api/timeline/preview', async (c) => {
+    const ctx = p(c);
+    const body = await c.req.json();
+    planCut(ctx, body);
+    const job = services.jobs.start('timeline.preview', '本地剪辑预览', async (update) => {
+      // Keep this project alive across switches without opening another DB
+      // or invoking export recovery during a read-only audition.
+      ctx.retain();
+      try {
+        return await previewCut(ctx, services.ffmpeg, body, progress => update({ progress }));
+      } catch (error) {
+        if (error instanceof timelineMod.CutConflict) throw new Error(`[cut.${error.reason}] ${error.message}`);
+        throw error;
+      } finally {
+        ctx.release();
+      }
+    });
+    return c.json({ jobId: job.id }, 202);
+  });
+  app.post('/api/timeline/replace', async (c) => {
+    const ctx = p(c);
+    const body = await c.req.json();
+    const { slip } = planCut(ctx, body, true);
+    const result = changeHistoryMod.selectWithHistory(ctx, body.takeId, changeHistoryMod.actorFromRequest(c), { slip });
+    services.bus.emit({ type: 'take.selected', takeId: result.take.id, shotId: result.take.shotId });
+    services.bus.emit({ type: 'project.updated' });
+    return c.json({ changeSetId: result.changeSetId, clipId: body.clipId, shotId: result.take.shotId, takeId: result.take.id });
+  });
   app.put('/api/timeline/master-audio', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { lineId?: unknown };
     const lineId = body.lineId === null || body.lineId === undefined || body.lineId === '' ? null : String(body.lineId);
-    return c.json(timelineMod.setTimelineMasterAudio(p(c), lineId));
+    const edited = timelineMod.setTimelineMasterAudio(p(c), lineId);
+    services.bus.emit({ type: 'project.updated' });
+    return c.json(edited);
   });
   app.post('/api/timeline/quick-build', (c) => {
     const ctx = p(c);
@@ -2481,16 +2644,16 @@ export function buildRoutes(services: AppServices): App {
   // --- AI (optional) -------------------------------------------------------
 
   app.get('/api/ai/status', (c) => {
-    const ctx = services.store.current;
+    const agent = delegationMod.agentStatus(services.store.current);
     return c.json({
       ...services.ai.status,
       skills: services.ai.skillsDir,
-      agent: delegationMod.agentStatus(ctx),
+      agent,
       delegation: {
         supported: true,
         prepare: '/api/ai/actions/{action}/prepare',
         apply: '/api/ai/requests/{id}/apply',
-        pending: ctx ? delegationMod.countPending(ctx) : 0,
+        pending: agent.pending,
       },
     });
   });
@@ -2517,10 +2680,14 @@ export function buildRoutes(services: AppServices): App {
     // UI-initiated actions to it instead of calling the project's own model.
     // `defer: false` explicitly forces the built-in path.
     const agent = delegationMod.agentStatus(ctx);
-    const wantDefer = body.defer === true || (body.defer !== false && agent.attached);
+    if (action === 'review_join' && body.authority !== (agent.attached ? 'agent' : 'builtin')) {
+      throw new supervisor.ReviewConflict('stale');
+    }
+    const wantDefer = action === 'review_join' ? agent.attached : body.defer === true || (body.defer !== false && agent.attached);
     if (wantDefer) {
       try {
-        const prepared = await delegationMod.prepareRequest(services.ai, ctx, action, body, agent.modelLabel);
+        const prepared = await delegationMod.prepareRequest(services.ai, ctx, action, body, agent.modelLabel,
+          action === 'review_join' ? 'paths' : 'base64', action === 'review_join' || action === 'direct_mv' || action === 'write_mv');
         services.bus.emit({ type: 'ai.request.created', requestId: prepared.requestId, action });
         return c.json({ deferred: true, requestId: prepared.requestId, status: 'pending' }, 202);
       } catch (error) {
@@ -2807,6 +2974,9 @@ export function buildRoutes(services: AppServices): App {
   app.notFound((c) => c.json({ error: `not found: ${c.req.method} ${c.req.path}` }, 404));
 
   app.onError((err, c) => {
+    if (err instanceof MvError) return c.json({error:err.message,code:err.code},['stale','occupied','applied','busy'].includes(err.code)?409:422);
+    if (err instanceof supervisor.ReviewConflict) return c.json({ error: err.message, code: err.reason }, err.reason === 'invalid' ? 422 : 409);
+    if (err instanceof timelineMod.CutConflict) return c.json({ error: err.message, code: 'cut_conflict', reason: err.reason }, 409);
     if (err instanceof HttpError) return c.json({ error: err.message }, err.status as 400);
     const msg = err instanceof Error ? err.message : String(err);
     if (/not found|missing$/i.test(msg)) return c.json({ error: msg }, 404);

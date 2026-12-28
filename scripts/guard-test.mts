@@ -1,12 +1,12 @@
-import { buildApp } from '/data/code/H3Mise/server/src/http/app.ts';
-import { EventBus } from '/data/code/H3Mise/server/src/events.ts';
-import { SessionManager } from '/data/code/H3Mise/server/src/http/security.ts';
-import { Ffmpeg } from '/data/code/H3Mise/server/src/ffmpeg.ts';
-import { ProviderRegistry } from '/data/code/H3Mise/server/src/providers/registry.ts';
-import { RenderQueue } from '/data/code/H3Mise/server/src/modules/render.ts';
-import { AIService } from '/data/code/H3Mise/server/src/modules/ai.ts';
-import { JobRunner } from '/data/code/H3Mise/server/src/modules/jobs.ts';
-import { ProjectStore } from '/data/code/H3Mise/server/src/project-store.ts';
+import { buildApp } from '../server/src/http/app.ts';
+import { EventBus } from '../server/src/events.ts';
+import { SessionManager } from '../server/src/http/security.ts';
+import { Ffmpeg } from '../server/src/ffmpeg.ts';
+import { ProviderRegistry } from '../server/src/providers/registry.ts';
+import { RenderQueue } from '../server/src/modules/render.ts';
+import { AIService } from '../server/src/modules/ai.ts';
+import { JobRunner } from '../server/src/modules/jobs.ts';
+import { ProjectStore } from '../server/src/project-store.ts';
 
 const store = { current: null } as unknown as ProjectStore;
 const bus = new EventBus();

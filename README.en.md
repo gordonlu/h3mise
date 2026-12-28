@@ -4,6 +4,8 @@
 
 **Start with a story idea or a song.** H3Mise helps you write the script, plan the shots and put the video together. Connect a video service to generate the footage. You can change any shot later.
 
+**[Download for Windows x64](https://github.com/gordonlu/h3mise/releases/download/v0.1.0-preview.1/H3Mise-0.1.0-preview-win32-x64.zip)** · [SHA-256 checksum](https://github.com/gordonlu/h3mise/releases/download/v0.1.0-preview.1/H3Mise-0.1.0-preview-win32-x64.zip.sha256)　Extract the ZIP and double-click `H3Mise.bat`. Node.js and FFmpeg are included.
+
 ![Scenes from The Last Film Reel in H3Mise, from the robot picking up the reel to the rooftop screening](docs/showcase/en/film.webp)
 
 *Scenes from The Last Film Reel. Choose **Try the editor** on the welcome screen to open the bundled film. No API key needed.*
@@ -52,7 +54,7 @@ In the first chorus of *Borrowed Starlight*, MISE carries the reel down the hall
 
 This demo uses the film’s soundtrack and sample lyrics to plan 12 shots. The thumbnails are references for the plan. Video generation comes later. [View the shot list](docs/showcase/en/music.webp)
 
-**Watch a finished MV** · [Long Steps Have an End ↗](https://www.bilibili.com/video/BV1Wv4M6vEuc) was made by an agent working in H3Mise with RunningHub, MiniMax H3 and Suno. It won a [Rising Creator Award](https://runninghubcncreator.apps.vibex.cn/winners) in the RunningHub creator contest (`Gordon_MiniMax`). [Start with your own song → MV starter kit](MV_STARTER_KIT/en/README.md)
+**Watch a finished MV** · [Long Steps Have an End ↗](https://www.bilibili.com/video/BV1Wv4M6vEuc) was made by an agent working in H3Mise with RunningHub, MiniMax H3 and Suno. It won a [Rising Creator Award](https://runninghubcncreator.apps.vibex.cn/winners) in the RunningHub creator contest. [Start with your own song → MV starter kit](MV_STARTER_KIT/en/README.md)
 
 ## Want to change one scene after the edit?
 

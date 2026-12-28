@@ -4,6 +4,8 @@
 
 **写几句故事，或者选一首歌。** H3Mise 帮你把想法变成剧本和分镜，调用视频生成服务，再把各段画面剪成一部片。每个镜头你都能单独改。
 
+**[下载 Windows x64 解压即用版](https://github.com/gordonlu/h3mise/releases/download/v0.1.0-preview.1/H3Mise-0.1.0-preview-win32-x64.zip)** · [SHA-256 校验文件](https://github.com/gordonlu/h3mise/releases/download/v0.1.0-preview.1/H3Mise-0.1.0-preview-win32-x64.zip.sha256)　解压后双击 `H3Mise.bat`，无需另装 Node.js 或 FFmpeg。
+
 ![内置短片《最后一卷胶片》实录，小机器人抱起胶片，穿过走廊，最后在屋顶放起电影](docs/showcase/zh/film.webp)
 
 *内置短片《最后一卷胶片》选段。点欢迎页的「体验剪辑」就能打开这部片子，不需要 API Key。*
@@ -54,7 +56,7 @@
 
 [跟着教程用自己的歌做 MV](MV_STARTER_KIT/README.md) · [观看成片《长阶有尽》](https://www.bilibili.com/video/BV1Wv4M6vEuc)
 
-《长阶有尽》由 AI 助手操作 H3Mise，配合 RunningHub、MiniMax H3 和 Suno 制作，获 RunningHub 创作者大赛[潜力创作者奖](https://runninghubcncreator.apps.vibex.cn/winners)（`Gordon_MiniMax`）。
+《长阶有尽》由 AI 助手操作 H3Mise，配合 RunningHub、MiniMax H3 和 Suno 制作，获 RunningHub 创作者大赛[潜力创作者奖](https://runninghubcncreator.apps.vibex.cn/winners)。
 
 ## 初版剪好了，想换掉其中一个镜头？
 

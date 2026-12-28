@@ -81,6 +81,7 @@ jobs:
         run: pnpm build
 
       - name: Check the Windows ZIP without system Node.js or FFmpeg on PATH
+        id: windows_bundle
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -92,6 +93,8 @@ jobs:
           Expand-Archive -LiteralPath $zip -DestinationPath $dest
           $app = (Get-ChildItem $dest -Directory | Select-Object -First 1).FullName
           & (Join-Path $app 'runtime/node.exe') scripts/smoke-windows.mjs $app
+          if ($LASTEXITCODE -ne 0) { throw 'Windows ZIP smoke test failed' }
+          "archive=$zip" >> $env:GITHUB_OUTPUT
 
       - name: Browser reuse-library UI E2E (Linux)
         if: runner.os == 'Linux'
@@ -99,3 +102,15 @@ jobs:
 
       - name: Start app and verify built production UI
         run: pnpm test:smoke
+
+      - name: Save the tested Windows ZIP and checksum
+        if: runner.os == 'Windows' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-x64
+          path: |
+            ${{ steps.windows_bundle.outputs.archive }}
+            ${{ steps.windows_bundle.outputs.archive }}.sha256
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7

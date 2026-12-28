@@ -4,6 +4,8 @@
 
 **物語のアイデアか、好きな曲から始めましょう。** H3Mise で脚本とカット割りを考え、動画生成サービスで作った映像を一本にまとめられます。完成後も気になるカットだけを直せます。
 
+**[Windows x64 版をダウンロード](https://github.com/gordonlu/h3mise/releases/download/v0.1.0-preview.1/H3Mise-0.1.0-preview-win32-x64.zip)** · [SHA-256 チェックサム](https://github.com/gordonlu/h3mise/releases/download/v0.1.0-preview.1/H3Mise-0.1.0-preview-win32-x64.zip.sha256)　展開後に `H3Mise.bat` をダブルクリック。Node.js と FFmpeg は同梱済みです。
+
 ![付属の短編「最後のフィルム」の編集画面。映写ロボットがフィルムを抱え、屋上で上映を始める](docs/showcase/ja/film.webp)
 
 *付属の短編「最後のフィルム」より。最初の画面で「編集を試す」を選ぶと、API キーなしでこの作品を開けます。*
@@ -52,7 +54,7 @@ Windows x64 デスクトップ版以外では、動画処理に `ffprobe` を含
 
 付属の短編の音声と、このデモ用に書いた歌詞から 12 カットの演出案を作りました。サムネイルは生成前の参考画像です。[カット表の静止画](docs/showcase/ja/music.webp)
 
-**完成した MV を見る**　[「長階有尽」↗](https://www.bilibili.com/video/BV1Wv4M6vEuc) はエージェントが H3Mise を操作し、RunningHub、MiniMax H3、Suno で制作した作品です。RunningHub クリエイターコンテストで[潜力創作者賞](https://runninghubcncreator.apps.vibex.cn/winners)を受賞しました（`Gordon_MiniMax`）。[自分の曲で始める → MV スターターキット（英語）](MV_STARTER_KIT/en/README.md)
+**完成した MV を見る**　[「長階有尽」↗](https://www.bilibili.com/video/BV1Wv4M6vEuc) はエージェントが H3Mise を操作し、RunningHub、MiniMax H3、Suno で制作した作品です。RunningHub クリエイターコンテストで[潜力創作者賞](https://runninghubcncreator.apps.vibex.cn/winners)を受賞しました。[自分の曲で始める → MV スターターキット（英語）](MV_STARTER_KIT/en/README.md)
 
 ## 完成後にひとつのカットだけ直すには
 

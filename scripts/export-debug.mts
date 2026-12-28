@@ -1,8 +1,9 @@
-import { openRegistry } from '/data/code/H3Mise/server/src/project-store.ts';
-import { Ffmpeg, FfmpegError } from '/data/code/H3Mise/server/src/ffmpeg.ts';
-import { exportTimeline } from '/data/code/H3Mise/server/src/modules/timeline.ts';
+import { fileURLToPath } from 'node:url';
+import { openRegistry } from '../server/src/project-store.ts';
+import { Ffmpeg, FfmpegError } from '../server/src/ffmpeg.ts';
+import { exportTimeline } from '../server/src/modules/timeline.ts';
 
-const { store } = await openRegistry({ home: '/data/code/H3Mise/.h3mise-home' });
+const { store } = await openRegistry({ home: fileURLToPath(new URL('../.h3mise-home', import.meta.url)) });
 const projects = await store.list();
 const p = await store.open(projects[0]!.id);
 try {

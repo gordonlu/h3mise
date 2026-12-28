@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import ReelDemo from '../components/ReelDemo.vue';
 import { onMounted, ref } from 'vue';
-import { useRouter } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { useProjectStore } from '../stores/project';
 import { useToastStore } from '../stores/toast';
 import { confirmDialog } from '../stores/confirm';
@@ -14,7 +14,8 @@ const router = useRouter();
 const toasts = useToastStore();
 const creating = ref(false);
 const installingDemo = ref('');
-const form = ref({ title: '', description: '', format: 'single_shot', defaultAspectRatio: '16:9', defaultDurationSeconds: 12 });
+const startStory = useRoute().query.new === 'story';
+const form = ref({ title: '', description: '', format: startStory ? 'story' : 'single_shot', defaultAspectRatio: '16:9', defaultDurationSeconds: 12 });
 const error = ref('');
 
 const FORMATS = [
@@ -119,7 +120,7 @@ onMounted(() => project.refreshProjects());
     </div>
     <p class="muted">{{ t('workflow.projects.h3miseIsALocalDirectorWorkstationProjects') }}</p>
 
-    <ReelDemo v-if="!project.projects.length"/>
+    <ReelDemo v-if="!startStory && !project.projects.length"/>
     <div class="grid create">
       <div class="panel">
         <div class="panel-title">{{ t('workflow.projects.newProject') }}</div>

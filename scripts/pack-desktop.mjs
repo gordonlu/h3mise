@@ -8,13 +8,15 @@ import { existsSync, readFileSync, writeFileSync, realpathSync, cpSync, mkdirSyn
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const windows = process.platform==='win32';
+const portable = process.argv.includes('--portable');
 const runtime = windows ? 'node.exe' : 'node';
 const nodeDir = dirname(process.execPath);
 const nodeLicense = [join(nodeDir,'LICENSE'),resolve(nodeDir,'../LICENSE'),resolve(nodeDir,'../share/doc/nodejs/LICENSE')].find(existsSync);
-if (!nodeLicense) throw Error('Node distribution LICENSE is required to make a portable build.');
+if (!portable && !nodeLicense) throw Error('Node distribution LICENSE is required to bundle Node.');
 const manifest = dir=>JSON.parse(readFileSync(join(dir,'package.json'),'utf8'));
 const {version} = manifest(root);
-const name = 'H3Mise-'+version+'-preview-'+process.platform+'-'+process.arch;
+const target = portable ? 'portable' : process.platform+'-'+process.arch;
+const name = 'H3Mise-'+version+'-preview-'+target;
 const output = join(root,'artifacts','desktop');
 mkdirSync(output,{recursive:true});
 const work = mkdtempSync(join(output,'build-'));
@@ -34,10 +36,12 @@ function copy(source,dest=source) {
 }
 
 write('package.json',JSON.stringify({name:'h3mise',version,private:true,type:'module',h3misePrebuilt:true}));
-copy(realpathSync(process.execPath),'runtime/'+runtime);
-copy(nodeLicense,'runtime/LICENSE');
+if (!portable) {
+  copy(realpathSync(process.execPath),'runtime/'+runtime);
+  copy(nodeLicense,'runtime/LICENSE');
+}
 for (const file of ['LICENSE','tools/h3mise-api.mjs','tools/h3mise-mcp.mjs','scripts/h3mise.mjs','scripts/launch.mjs','web/dist'])copy(file);
-const tracked=execFileSync('git',['ls-files','-z','--','demo/good-boy.h3studio','demo/last-film-reel.h3studio','server/skills'],{cwd:root,encoding:'utf8'});
+const tracked=execFileSync('git',['ls-files','-z','--','demo/good-boy.h3studio','demo/last-film-reel.h3studio','server/skills','MV_STARTER_KIT/*.md'],{cwd:root,encoding:'utf8'});
 for (const file of tracked.split('\0').filter(Boolean)) copy(file);
 // Exclude stale compiler outputs left by removed or renamed modules.
 for (const file of readdirSync(join(root,'server/src'),{recursive:true})) {
@@ -62,20 +66,25 @@ for(const dep of deps('web')) {
   copy(join(location,license),'licenses/'+dep.replace('/','-')+'.txt');
 }
 const launcher=windows?'H3Mise.bat':process.platform==='darwin'?'H3Mise.command':'H3Mise.sh';
-write(launcher,windows
-  ? '@echo off\r\ncd /d "%~dp0"\r\n"runtime\\node.exe" "scripts\\launch.mjs" %*\r\nif errorlevel 1 pause\r\n'
-  : '#!/bin/sh\nset -eu\ncd "$(dirname "$0")"\nexec ./runtime/node scripts/launch.mjs "$@"\n');
-if(!windows)chmodSync(join(app,launcher),0o755);
+if (portable) {
+  for (const file of ['start.bat','start.command','start.sh']) copy(file);
+} else {
+  write(launcher,windows
+    ? '@echo off\r\ncd /d "%~dp0"\r\n"runtime\\node.exe" "scripts\\launch.mjs" %*\r\nif errorlevel 1 pause\r\n'
+    : '#!/bin/sh\nset -eu\ncd "$(dirname "$0")"\nexec ./runtime/node scripts/launch.mjs "$@"\n');
+  if(!windows)chmodSync(join(app,launcher),0o755);
+}
+const start = portable ? 'Windows → start.bat   macOS → start.command   Linux → sh start.sh' : launcher;
 write('START.txt',[
-  'H3Mise • '+version+' • '+process.platform+' '+process.arch,'',
-  '解压到可写目录，启动 '+launcher+'，保持终端打开。系统需提供 FFmpeg 和 ffprobe。Ctrl+C 停止本次服务。',
-  'Extract to a writable folder and run '+launcher+'. Keep the terminal open. Install FFmpeg and ffprobe on PATH. Ctrl+C stops the service.',
-  '書き込み可能な場所に展開し、'+launcher+' を起動。FFmpeg と ffprobe が必要です。終了は Ctrl+C。',
-  '', 'MCP stdio: runtime/'+runtime+' tools/h3mise-mcp.mjs', 'H3MISE_MCP_PROFILE=compact',
+  'H3Mise • '+version+' • '+target,'',start,'',
+  portable ? '请先安装 Node.js 22.13 或更新版本。Install Node.js 22.13+ first. Node.js 22.13 以降が必要です。' : '',
+  readFileSync(join(root,'docs/first-film.txt'),'utf8'),
+  '', 'MCP stdio: '+(portable?'node':'runtime/'+runtime)+' tools/h3mise-mcp.mjs', 'H3MISE_MCP_PROFILE=compact',
   'http://127.0.0.1:4789', 'Project data: ~/.h3mise  (override with H3MISE_HOME)',
 ].join('\n'));
-const archive=name+(windows?'.zip':'.tar.gz');
-execFileSync('tar',[windows?'-acf':'-czf',archive,name],{cwd:work,stdio:'inherit'});
+const archive=name+(windows||portable?'.zip':'.tar.gz');
+if(portable && !windows) execFileSync('zip',['-qr',archive,name],{cwd:work,stdio:'inherit'});
+else execFileSync('tar',[windows?'-acf':'-czf',archive,name],{cwd:work,stdio:'inherit'});
 const digest=createHash('sha256');
 for await(const chunk of createReadStream(join(work,archive)))digest.update(chunk);
 writeFileSync(join(work,archive+'.sha256'),digest.digest('hex')+'  '+archive+'\n');

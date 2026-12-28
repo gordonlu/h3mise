@@ -1,0 +1,43 @@
+中文
+完整解压到可写文件夹，按上方提示启动。视频处理需要系统安装 FFmpeg 和 ffprobe。
+浏览器会自动打开。保持启动窗口打开，用 Ctrl+C 停止。启动和试用示例无需 GitHub 或 npm。
+
+做短剧　点「做一部短剧」，填片名和描述，点「创建项目」。
+例如「影院关门的最后一晚，放映机器人决定为自己放一场电影。」
+连接 AI 后，可以修改故事初稿，点「应用提案」和「AI 拆解」，再去工作台查看镜头。
+
+做 MV　点「一首歌做 MV」，填片名，点「新建 MV 项目」，导入歌曲和歌词。连接 AI 后点「AI 创作整片」。
+先听副歌，看看画面和歌词是否合拍。详细步骤在包内 MV_STARTER_KIT 文件夹。
+
+想先看看效果？点「体验剪辑」打开内置短片，无需密钥。
+AI 写作和视频生成分别设置。Mock 只用于演练。真实生成前请核对费用与任务数。
+
+English
+Extract everything to a writable folder and use the launcher above. Install FFmpeg and ffprobe for video.
+Your browser opens automatically. Leave the terminal open. Ctrl+C stops the app. Launch and demo need no GitHub or npm.
+
+Short film — Choose “Start a short film”, enter a title and description and click “Create Project”.
+Try “On the cinema’s last night, a projection robot decides to screen a film for itself.”
+With AI connected, edit the draft, choose “Apply proposal” and “AI Split”, then review the shots in Studio.
+
+Music video — Choose “Make an MV from a song”, name the project, then click “Create MV project”.
+Import music and lyrics and, with AI connected, select
+“Write full MV with AI”. Listen to the chorus and review the shots. See MV_STARTER_KIT/en for the full guide.
+
+“Try the editor” opens the sample film without a key. Configure writing and video generation separately.
+Mock is for practice. Check the cost and job count before requesting real videos.
+
+日本語
+書き込み可能な場所にすべて展開し、上記のファイルで起動します。動画処理には FFmpeg と ffprobe が必要です。
+ブラウザーが開いたら端末はそのままにしてください。終了は Ctrl+C。起動とサンプルには GitHub も npm も不要です。
+
+短編ドラマ　「短編ドラマを作る」でタイトルと説明を入力し、「プロジェクトを作成」を選びます。
+例「映画館が閉館する夜、映写ロボットは自分のために映画を上映することにした。」
+AI 接続時は初稿を直し、「提案を適用」「AI 分解」と進み、スタジオで各カットを確認します。
+
+MV　「曲から MV を作る」で名前を入力し、「MV プロジェクトを作成」を選びます。
+曲と歌詞を読み込み、AI 接続後に「AI で全編を構成」を選びます。
+サビを聴きながら演出を確認しましょう。詳しくは同梱の MV_STARTER_KIT/en（英語）をご覧ください。
+
+「編集を試す」でキーなしで短編を開けます。AI 執筆と動画生成は別々に設定します。
+Mock は練習用です。本番の生成前に料金と件数を確認してください。

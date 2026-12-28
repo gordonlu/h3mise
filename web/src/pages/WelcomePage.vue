@@ -36,12 +36,12 @@ onMounted(refresh);
       <button @click="refresh">{{ t('welcome.retry') }}</button>
     </div>
 
-    <ReelDemo/>
     <section class="start-actions">
       <div><h2>{{ t('welcome.freeTitle') }}</h2><p class="muted">{{ t('welcome.freeHelp') }}</p></div>
-      <RouterLink class="button-link" to="/projects">{{ t('welcome.freeAction') }}</RouterLink>
-      <RouterLink class="button-link" to="/mv">{{ t('mv.fromSong') }} →</RouterLink>
+      <RouterLink class="button-link primary" to="/projects?new=story">{{ t('welcome.freeAction') }}</RouterLink>
+      <RouterLink class="button-link primary" to="/mv">{{ t('mv.fromSong') }}</RouterLink>
     </section>
+    <ReelDemo/>
     <details class="setup" :open="health?.ffmpeg.available===false">
       <summary>{{ t('welcome.realTitle') }}
         <small v-if="health" :class="{warning:!health.ffmpeg.available}">{{ t(health.ffmpeg.available?'welcome.toolsReady':'welcome.toolsMissing') }}</small>

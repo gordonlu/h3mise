@@ -1,54 +1,77 @@
-# H3Mise · Swap a take. Keep the cut.
+# H3Mise · Make short films and music videos with AI
 
-[中文](README.md) · **English** · [日本語](README.ja.md)　|　[Demo](#demo) · [Music video](#mv) · [MCP](docs/agent-mcp.md)
+[中文](README.md) · **English** · [日本語](README.ja.md)　|　[Get started](#start) · [Short film](#story) · [Music video](#mv) · [Watch a finished MV](https://www.bilibili.com/video/BV1Wv4M6vEuc)
 
-A local-first, open-source editor for AI video. Bring clips from different generators into one film, **audition takes across cuts and check continuity with AI**. Try it with 8 shots and 14 takes. No API key required.
+**Start with a story idea or a song.** H3Mise helps you write the script, plan the shots and put the video together. Connect a video service to generate the footage. You can change any shot later.
 
-![Switching between Take 09 and Take 10 at the same playhead position in shot 3 of The Last Film Reel](docs/showcase/en/switch.webp)
+![Scenes from The Last Film Reel in H3Mise, from the robot picking up the reel to the rooftop screening](docs/showcase/en/film.webp)
 
-Watch **00:19.53**. In Take 09, MISE has just reached the doorway. In Take 10, the little robot is already down the hall. The checkmark stays on Take 09 while you preview. [Editor still](docs/showcase/en/editor.webp) · [A/B preview still](docs/showcase/en/compare.webp)
+*Scenes from The Last Film Reel. Choose **Try the editor** on the welcome screen to open the bundled film. No API key needed.*
 
-<a id="demo"></a>
+<a id="start"></a>
 
-## Try it on The Last Film Reel
+## Open H3Mise on your computer
 
-[Download the source ZIP](https://github.com/gordonlu/h3mise/archive/refs/heads/master.zip) and extract it. Install [Node.js 22.13+](https://nodejs.org/) with npm and [FFmpeg](https://ffmpeg.org/download.html). Make sure `ffmpeg` and `ffprobe` are on your PATH.
+- **Have a preview package?** Extract it and open `START.txt`. The desktop build includes Node.js. The `portable` ZIP needs [Node.js 22.13+](https://nodejs.org/) installed. Neither needs GitHub or npm to start.
+- **[Download the source ZIP from GitHub](https://github.com/gordonlu/h3mise/archive/refs/heads/master.zip)** and extract it. Install Node.js 22.13+ with npm. The first launch downloads dependencies.
+
+Install [FFmpeg](https://ffmpeg.org/download.html) including `ffprobe` for video processing. For the source or portable ZIP, use the instructions below. For a desktop build, use the launcher named in `START.txt`.
 
 - **Windows** — Double-click `start.bat`.
 - **macOS** — Open `start.command`.
 - **Linux** — Run `sh start.sh` in the project folder.
 
-The first launch downloads dependencies and opens your browser. Keep the terminal open. Press `Ctrl+C` to stop the service. [Launch guide](START_HERE.md) · [Build a desktop preview](docs/desktop-preview.md)
+Your browser will open automatically. Keep the terminal open until you’re done, then press `Ctrl+C`. [Launch guide](START_HERE.md) · [Build a shareable package](docs/desktop-preview.md)
 
-1. Click **Try the editor** on the welcome screen. H3Mise opens a fresh copy of the film at shot 3.
-2. Choose **Take 10 → Compare A/B → Prepare preview B → Play across cuts**. The take runs 12.25 seconds. Your edit has room for 10.125. Drag the source in point to see when the move into the hallway feels right.
-3. Click **Apply take** to update every use of this shot. Each clip keeps its length, transitions, look and audio settings. A take that’s too short is blocked. Use **Undo swap** to go back.
+**What can I try for free?** H3Mise is open source. Write a story, import clips, edit and export locally without keys. For AI writing, connect a model or an assistant in **Settings**. Video generation requires a separate service and may cost money. Mock lets you practice with placeholder footage.
 
-Want a third option? **Revise this shot** lets you rework the prompt from a previous take. Run preflight before deciding whether to generate another version. The original stays in the project.
+<a id="story"></a>
 
-## 00:05.17 — Did the robot just turn its head?
+## Make a short film from a story idea
 
-![AI continuity shows both sides of the cut from shot 1 to shot 2, a character reference and an open finding about movement](docs/showcase/en/continuity.webp)
+> On the cinema’s last night, a projection robot decides to screen a film for itself. Inside the reel case it finds a ticket with its own name on it.
 
-On the left, MISE looks down and to screen left. On the right, the visor faces us almost squarely. **It could be a change of camera angle.** The agent flagged the movement with medium confidence and suggested replaying a second on either side.
-
-Open **AI continuity → Scan film locally** from the timeline. We sampled all seven cuts locally and asked a vision agent to review just the first. Confirm the finding, dismiss it, leave a note or try another take. Visual review is optional. Check which images will be sent before proceeding. External models may charge for the review.
+1. Choose **Start a short film**. Give it a title, paste the idea above or write your own under **Description**, then click **Create Project**.
+2. If you’ve connected AI, you’ll see a draft on the Story page. Edit it, click **Apply proposal**, then **AI Split** to see a shot list. You can also write the script yourself.
+3. In Studio, review the shots and add reference images for recurring characters. Click **One-click** to see what’s missing. Check the video service, job count and cost before confirming. When production finishes, watch the first cut.
 
 <a id="mv"></a>
 
-## One song, two choruses, twelve editable shots
+## Make a music video from a song
+
+1. **Plan the story.** Choose **Make an MV from a song**, enter a title and click **Create MV project**. Import the track and lyrics. With AI connected, click **Write full MV with AI**. The AI uses the lyrics and rhythm to plan the story, cast and action in each shot.
+2. **Listen and edit.** Jump to the chorus. Change who appears, how the camera moves or when the shot ends. Use **Checks** to find missing character images or cuts that interrupt the singing.
+3. **Generate the video.** Set up RunningHub, check the job count and cost, then confirm. H3Mise edits the clips to the original track, checks the film and exports a first cut.
+
+For lip sync, add a portrait of the singer and a vocals-only track timed to the original song. Choose a workflow that preserves the singer’s voice. Watch each line back to check the result.
 
 In the first chorus of *Borrowed Starlight*, MISE carries the reel down the hall as the lights go out one by one. In the second, the rooftop screen lights up with footage of the cinema opening its doors for the very first time.
 
 ![Moving from the story and cast to the MV shot list, then jumping between choruses to inspect lyrics, action and camera direction](docs/showcase/en/mv.webp)
 
-This walkthrough pairs the demo film’s soundtrack with sample lyrics written for the exercise. The thumbnails are visual references for the AI shot plan. [Shot list still](docs/showcase/en/music.webp)
-
-1. **Write the story.** Import a track and lyrics in **MV**. Connect an agent or a project model and choose **Write full MV with AI**. H3Mise analyzes beats, energy and sections locally. The writer uses those features and the lyrics to develop the story and cast, then directs the shots in batches.
-2. **Edit by ear.** Jump to the chorus on the waveform. Adjust cuts, cast and camera moves. Use **Checks** to spot clipped phrases or missing character references. Align plain lyrics by ear, or import LRC, timed TXT, SRT or VTT.
-3. **Produce the film.** Choose compatible RunningHub workflows for story and performance shots. Singing needs a portrait, an aligned dry vocal and a workflow that preserves the original vocal. Review preflight, cost and job count before submitting. H3Mise assembles the cut to the original track, runs film checks and exports a first pass. Review lip sync line by line.
+This demo uses the film’s soundtrack and sample lyrics to plan 12 shots. The thumbnails are references for the plan. Video generation comes later. [View the shot list](docs/showcase/en/music.webp)
 
 **Watch a finished MV** · [Long Steps Have an End ↗](https://www.bilibili.com/video/BV1Wv4M6vEuc) was made by an agent working in H3Mise with RunningHub, MiniMax H3 and Suno. It won a [Rising Creator Award](https://runninghubcncreator.apps.vibex.cn/winners) in the RunningHub creator contest (`Gordon_MiniMax`). [Start with your own song → MV starter kit](MV_STARTER_KIT/en/README.md)
+
+## Want to change one scene after the edit?
+
+Open **Try the editor**. Shot 3 has two versions. At the same moment in Take 09 the robot has just reached the doorway. In Take 10 it’s already down the hall.
+
+![Switching between Take 09 and Take 10 at the same playhead position in shot 3 of The Last Film Reel](docs/showcase/en/switch.webp)
+
+Click **Take 10** to preview it. Choose **Compare A/B → Prepare preview B → Play across cuts** to see how it fits between the shots on either side. A is the original. B is your alternative.
+
+**Apply take** replaces every use of this shot while keeping the timing, transitions, color and audio settings. **Undo swap** restores the earlier edit. If neither version works, choose **Revise this shot** to try a different prompt.
+
+[Editor still](docs/showcase/en/editor.webp) · [Compare versions](docs/showcase/en/compare.webp)
+
+## Ask AI to spot a jump between shots
+
+![AI continuity shows both sides of the cut from shot 1 to shot 2, a character reference and an open finding about movement](docs/showcase/en/continuity.webp)
+
+The robot looks down in one shot and faces us in the next. Did we miss a head turn, or did the camera move? The AI suggests playing a second on either side. **You decide if it needs fixing.**
+
+Choose **AI continuity → Scan film locally** to compare the last and first frames of neighboring shots on your computer. You can ask AI to review a specific cut. Check which images will be sent before proceeding. External models may charge for the review.
 
 ## Already have a folder full of clips?
 
@@ -60,13 +83,13 @@ Open **Review** and pick files or a folder. `Beach_v1.mp4` and `Beach_take02.mov
 
 [Grouping still](docs/showcase/en/intake.webp) · [Quick review still](docs/showcase/en/reviewing.webp)　MP4, MOV and WebM up to 500 MB each. Playback depends on browser codec support.
 
-## Work in the same project as your agent
+## Ask an AI assistant to help
 
 ![Studio canvas with shot 3 selected, connections to its references, two takes and the chosen version](docs/showcase/en/studio.webp)
 
-A **Shot** is the plan. A **Take** is one recorded, imported or generated version. The Studio canvas (beta) connects the story, cast, shots and selections. Follow a connection back to a reference, or ask an MCP agent to pick up where you left off. Try this with the demo open.
+Studio shows you which reference images and video versions belong to each shot. An assistant connected through MCP can inspect the same project. Try asking it about the demo.
 
-> Inspect the current film in read-only mode. Find the shot at 12 seconds. List the selected take, alternatives and their durations. Which ones fit the cut? Leave my selections alone and submit no jobs.
+> What’s on screen at 12 seconds? Which other versions are long enough to fit? Tell me what you find without editing the film or generating new footage.
 
 For longer projects, lock approved shots in the **Agent Workbench** plan. When a reference or prompt changes, see which shots it affects before choosing what to remake. After a restart, check existing jobs before submitting again to avoid duplicate charges.
 

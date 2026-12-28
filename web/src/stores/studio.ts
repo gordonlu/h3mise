@@ -144,6 +144,7 @@ export const useStudioStore = defineStore('studio', () => {
     interacting.value = false;
     graph.value = null;
     layout.value = null;
+    focusRequest.value = null;
     selection.value = [];
     selectedEdgeId.value = null;
     liveJobs.value = {};

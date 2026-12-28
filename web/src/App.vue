@@ -33,7 +33,7 @@ const smallScreen = ref(narrow.matches);
 const syncWidth = () => { smallScreen.value = narrow.matches; };
 onMounted(() => narrow.addEventListener('change', syncWidth));
 onUnmounted(() => narrow.removeEventListener('change', syncWidth));
-const compactShell = computed(() => isStudio.value || route.path === '/welcome' || (['/timeline','/mv'].includes(route.path) && smallScreen.value));
+const compactShell = computed(() => isStudio.value || route.path.startsWith('/shots') || ['/welcome','/timeline','/mv'].includes(route.path) || (route.path==='/projects' && smallScreen.value));
 const shellColumns = computed(() => (compactShell.value ? '64px minmax(0, 1fr)' : '248px minmax(0, 1fr)'));
 const projectGuide = ref<ProjectGuideSummary | null>(null);
 let off: (() => void) | null = null;
@@ -194,6 +194,8 @@ watch(() => route.path, () => {
 .shell { position: relative; z-index: 1; display: grid; grid-template-columns: 248px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); height: 100%; overflow: hidden; }
 .main { min-width: 0; min-height: 0; overflow: auto; }
 .main :deep(.page) { width: 100%; max-width: 1440px; margin: 0 auto; padding: 28px 36px 56px; }
+.main :deep(.page.shot-board){padding:18px clamp(12px,2vw,32px) 32px;max-width:none}
+.main :deep(.page.mv-page:has(.cut-room)){padding:0;max-width:none}
 @media (max-width: 900px) {
   .main :deep(.welcome-page) { padding: 24px 16px 40px; }
   .main :deep(.timeline-page), .main :deep(.mv-page) { padding: 14px 10px 30px; }

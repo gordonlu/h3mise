@@ -28,6 +28,15 @@ test('render notifications fold by project, preserve one-shot links and keep err
   for(const toast of store.toasts) store.dismiss(toast.id);
 });
 
+test('a fresh Studio session cannot replay the previous project focus', () => {
+  setActivePinia(createPinia());
+  const store = useStudioStore();
+  store.focusNode('shot:shot-003');
+  assert.equal(store.focusRequest?.value, 'shot:shot-003');
+  store.reset();
+  assert.equal(store.focusRequest, null);
+});
+
 test('viewport motion reuses node/edge projections and pinned positions', () => {
   setActivePinia(createPinia());
   const store = useStudioStore();

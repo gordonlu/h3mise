@@ -77,6 +77,25 @@ test('graph is episode-scoped (stale storyId is rejected)', async () => {
   );
 });
 
+test('compact Studio and shot reads are bounded and agree on episode order', async () => {
+  const { store, ctx } = await openDemo();
+  const app = buildApp({ store, sessions: new SessionManager() } as unknown as AppServices, null);
+  const get = (path: string) => app.request('/api/' + path, { headers: { host: 'localhost' } });
+  const path = 'canvas/graph?view=summary&lane=shots';
+  const page = await (await get(path + '&offset=1&limit=1')).json() as { items: {id:string}[]; total:number; nextOffset:number };
+  const ids = canvasMod.buildCanvasGraph(ctx).nodes.filter(n => n.kind === 'shot').map(n => n.domainId);
+  assert.equal(page.total, 3);
+  assert.equal(page.nextOffset, 2);
+  assert.deepEqual(page.items.map(n => n.id), ['shot:' + ids[1]]);
+  assert.ok(!('edges' in page) && !('data' in page.items[0]!));
+  assert.equal((await get(path + '&limit=13')).status, 400);
+  for (const [index,id] of ids.entries()) {
+    const detail = await (await get('shots/' + id + '?view=summary')).json() as {neighbors:unknown};
+    assert.deepEqual(detail.neighbors, {previous:ids[index-1] ?? null, next:ids[index+1] ?? null});
+    assert.ok(!('plans' in detail) && !('bindings' in detail) && !('prompts' in detail));
+  }
+});
+
 test('GET /api/canvas/graph returns an ETag and honors If-None-Match', async () => {
   const { store, ctx } = await openDemo();
   const sessions = new SessionManager();

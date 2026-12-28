@@ -168,40 +168,47 @@ export async function main(args = process.argv.slice(2)) {
   process.on('SIGTERM', stop);
   try {
     const manifest = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
-    const version = manifest.packageManager?.match(/^pnpm@(\d+\.\d+\.\d+)$/)?.[1];
-    if (!version) throw new Error('package.json must pin a pnpm version.');
-    const stampPath = join(cacheDir, 'launcher.json');
-    let stamp = {};
-    try { stamp = JSON.parse(readFileSync(stampPath, 'utf8')); } catch { /* first launch */ }
-    const depsHash = fingerprint(ROOT, ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'server/package.json', 'shared/package.json', 'web/package.json']);
-    // Keep npm bootstrap cache local; no global pnpm/Corepack/admin install.
-    const setupEnv = { ...env, npm_config_cache: join(cacheDir, 'npm'), npm_config_update_notifier: 'false', NO_UPDATE_NOTIFIER: '1' };
+    const prebuilt = manifest.h3misePrebuilt === true;
     const loader = join(ROOT, 'server/node_modules/tsx/dist/loader.mjs');
-    const vite = join(ROOT, 'web/node_modules/vite/bin/vite.js');
-    if (stamp.deps !== depsHash || !existsSync(loader) || !existsSync(vite)) {
-      if (env.H3MISE_SKIP_INSTALL === '1') {
-        throw new Error('依赖尚未安装或无更新，但已设置 H3MISE_SKIP_INSTALL=1。请先手动运行 pnpm install，或去掉该变量后重试。 / Dependencies are missing or stale, but H3MISE_SKIP_INSTALL=1 is set. Run pnpm install first or unset it.');
+    if (!prebuilt) {
+      const version = manifest.packageManager?.match(/^pnpm@(\d+\.\d+\.\d+)$/)?.[1];
+      if (!version) throw new Error('package.json must pin a pnpm version.');
+      const stampPath = join(cacheDir, 'launcher.json');
+      let stamp = {};
+      try { stamp = JSON.parse(readFileSync(stampPath, 'utf8')); } catch { /* first launch */ }
+      const depsHash = fingerprint(ROOT, ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'server/package.json', 'shared/package.json', 'web/package.json']);
+      // Keep npm bootstrap cache local; no global pnpm/Corepack/admin install.
+      const setupEnv = { ...env, npm_config_cache: join(cacheDir, 'npm'), npm_config_update_notifier: 'false', NO_UPDATE_NOTIFIER: '1' };
+      const vite = join(ROOT, 'web/node_modules/vite/bin/vite.js');
+      if (stamp.deps !== depsHash || !existsSync(loader) || !existsSync(vite)) {
+        if (env.H3MISE_SKIP_INSTALL === '1') {
+          throw new Error('依赖尚未安装或无更新，但已设置 H3MISE_SKIP_INSTALL=1。请先手动运行 pnpm install，或去掉该变量后重试。 / Dependencies are missing or stale, but H3MISE_SKIP_INSTALL=1 is set. Run pnpm install first or unset it.');
+        }
+        say('首次启动或依赖有更新，正在安装。首次需要联网，请保持窗口打开。', 'Installing dependencies. The first launch needs internet; keep this window open.');
+        await run(pnpmCommand(version, ['install', '--frozen-lockfile', '--prod=false']), setupEnv);
+        stamp = { deps: depsHash };
+        mkdirSync(cacheDir, { recursive: true });
+        writeFileSync(stampPath, JSON.stringify(stamp));
       }
-      say('首次启动或依赖有更新，正在安装。首次需要联网，请保持窗口打开。', 'Installing dependencies. The first launch needs internet; keep this window open.');
-      await run(pnpmCommand(version, ['install', '--frozen-lockfile', '--prod=false']), setupEnv);
-      stamp = { deps: depsHash };
+      if (stopping) return;
+      const webHash = fingerprint(ROOT, ['web/src', 'web/public', 'web/index.html', 'web/vite.config.ts', 'web/tsconfig.json', 'shared/src', 'tsconfig.base.json']) + depsHash;
+      if (stamp.web !== webHash || !existsSync(join(ROOT, 'web/dist/index.html'))) {
+        say('正在准备界面，完成后会自动打开浏览器。', 'Building the interface. Your browser will open when ready.');
+        await run({ file: process.execPath, args: [vite, 'build'] }, env, join(ROOT, 'web'));
+        stamp.web = webHash;
+      }
       mkdirSync(cacheDir, { recursive: true });
       writeFileSync(stampPath, JSON.stringify(stamp));
+    } else if (!existsSync(join(ROOT,'web/dist/index.html')) || !existsSync(join(ROOT,'server/dist/index.js'))) {
+      throw new Error('预览包不完整，请重新解压。 / Incomplete package. Extract the archive again.');
     }
-    if (stopping) return;
-    const webHash = fingerprint(ROOT, ['web/src', 'web/public', 'web/index.html', 'web/vite.config.ts', 'web/tsconfig.json', 'shared/src', 'tsconfig.base.json']) + depsHash;
-    if (stamp.web !== webHash || !existsSync(join(ROOT, 'web/dist/index.html'))) {
-      say('正在准备界面，完成后会自动打开浏览器。', 'Building the interface. Your browser will open when ready.');
-      await run({ file: process.execPath, args: [vite, 'build'] }, env, join(ROOT, 'web'));
-      stamp.web = webHash;
-    }
-    mkdirSync(cacheDir, { recursive: true });
-    writeFileSync(stampPath, JSON.stringify(stamp));
     if (stopping || await useExisting(base, noOpen)) return;
     if (!(await portAvailable(port))) throw busy();
     say('正在启动；缺少 Key 时会显示设置引导，也可免费体验。', 'Starting. Missing keys will show setup guidance; free exploration is available.');
     // Direct child avoids orphaned pnpm.cmd / tsx wrappers on Windows.
-    server = spawn(process.execPath, ['--import', pathToFileURL(loader).href, join(ROOT, 'server/src/index.ts')], {
+    const entry = prebuilt ? [join(ROOT, 'server/dist/index.js')]
+      : ['--import', pathToFileURL(loader).href, join(ROOT, 'server/src/index.ts')];
+    server = spawn(process.execPath, entry, {
       cwd: ROOT, env: { ...env, PORT: String(port), H3MISE_SERVE_WEB: '1' }, stdio: 'inherit', windowsHide: true,
     });
     let spawnError;

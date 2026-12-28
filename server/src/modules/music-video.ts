@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { stat, rm } from 'node:fs/promises';
 import { z } from 'zod';
-import { estimateMvEnds,mvPilotIndex,mvReview, mvActors, mvPortrait, mvTimingPlan, phraseEnd, mvDirection, mvRestructure, mvEnd, mvAt, emptyDirectorPlan, type MvWorkflow, type MvDraft, type MusicAnalysis, type MvConfig } from '@h3mise/shared';
+import { mvSections, estimateMvEnds,mvPilotIndex,mvReview, mvActors, mvPortrait, mvTimingPlan, phraseEnd, mvDirection, mvRestructure, mvEnd, mvAt, emptyDirectorPlan, type MvWorkflow, type MvDraft, type MusicAnalysis, type MvConfig } from '@h3mise/shared';
 import type { ProjectContext } from '../project-store.js';
 import type { Ffmpeg } from '../ffmpeg.js';
 import { createEntity, createBinding, getMedia, insertMedia } from './assets.js';
@@ -74,6 +74,10 @@ export function inspectMv(p:ProjectContext, query:Record<string,string>,workflow
   if (!d) return {empty:true};
   const offset=Number(query.offset??0), limit=Number(query.limit??5);
   if (!Number.isSafeInteger(offset)||offset<0||!Number.isInteger(limit)||limit<1||limit>12) throw new MvError('invalid');
+  if(query.view==='sections'){
+    const runs=mvSections(d);
+    return {revision:d.revision,total:runs.length,items:runs.slice(offset,offset+limit),nextOffset:offset+limit<runs.length?offset+limit:null};
+  }
   if(query.view==='script') return {...mvSummary(d),script:d.script??null,portrait:d.config.portrait,portraits:d.portraits,castIds:d.castIds};
   if(query.view==='review' || query.view==='timing') {
     const narrative=workflows.find(w=>w.narrative && w.id===query.narrativeId);

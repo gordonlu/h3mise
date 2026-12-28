@@ -19,10 +19,10 @@ const data = computed(() => node.value.data as BeatNodeData);
     icon="beat"
     :status="t('studio.beat.shots', { n: data.shotIds.length })"
   >
+    <p v-if="data.summary && data.summary!==node.title" class="synopsis">{{data.summary}}</p>
     <div class="hf-beat-meta">
       <span class="hf-chip">B{{ data.order }}</span>
       <span class="hf-chip">{{ data.durationSeconds }}s</span>
-      <span class="hf-chip">{{ data.category }}</span>
     </div>
     <div v-if="data.location || data.timeOfDay || data.weather" class="hf-beat-sub">
       {{ [data.location, data.timeOfDay, data.weather].filter(Boolean).join(' · ') }}
@@ -31,6 +31,7 @@ const data = computed(() => node.value.data as BeatNodeData);
 </template>
 
 <style scoped>
+.synopsis{margin:0 0 10px;font-size:13px;line-height:1.6;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .hf-beat-meta { display: flex; flex-wrap: wrap; gap: 4px; }
 .hf-beat-sub { margin-top: 6px; font-size: 11px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>

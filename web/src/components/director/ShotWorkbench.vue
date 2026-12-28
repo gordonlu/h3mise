@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, toRaw, watch } from 'vue';
-import { useRoute, useRouter, onBeforeRouteLeave } from 'vue-router';
+import { useRoute, useRouter, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router';
 import { useShot } from '../../composables/useShot';
 import { useProjectStore } from '../../stores/project';
 import { useToastStore } from '../../stores/toast';
@@ -8,9 +8,11 @@ import { useRenderStore } from '../../stores/render';
 import { useAiStore } from '../../stores/ai';
 import { confirmDialog } from '../../stores/confirm';
 import { usePaidAction } from '../../composables/usePaidAction';
-import { get, post, del, takeVideoUrl, fileUrl, subscribeEvents } from '../../api/client';
-import { H3_MODE_LABEL, H3_MODES, SHOT_STATUS_LABEL, SHOT_USER_STATUS, SHOT_USER_STATUS_LABEL, emptyDirectorPlan } from '@h3mise/shared';
+import { get, post, del, takeVideoUrl, fileUrl, mediaUrl, mediaThumbUrl, subscribeEvents } from '../../api/client';
+import { H3_MODE_LABEL, H3_MODES, SHOT_USER_STATUS, emptyDirectorPlan } from '@h3mise/shared';
 import type { DirectorPlan, MediaAsset, NextAction, ReferenceBinding, ShotRenderDependencyMode, ShotRenderReadiness } from '@h3mise/shared';
+import ShotStage from './ShotStage.vue';
+import DeskIcon from '../timeline/DeskIcon.vue';
 import PlanEditor from './PlanEditor.vue';
 import ShotComposerHost from './ShotComposerHost.vue';
 import PromptPanel from './PromptPanel.vue';
@@ -80,50 +82,51 @@ const {
 // Keep the unsaved first-plan object stable across parent re-renders. Passing
 // a freshly-created fallback from the template resets the editor on every
 // dirty-state emission and makes typed text appear to vanish.
-const editorPlan = computed(() => sPlan.value?.plan ?? emptyPlan());
+let lastPlanId: string | undefined;
+const editorPlan = computed<DirectorPlan>((previous) => {
+  if (previous && lastPlanId === sPlan.value?.id) return previous;
+  lastPlanId = sPlan.value?.id;
+  return sPlan.value?.plan ?? emptyPlan();
+});
+const referenceImages = computed(() => sDetail.value?.bindings.filter(b => b.type === 'image') ?? []);
 const currentActualContinuity = computed(() => [...(sDetail.value?.continuity ?? [])]
   .reverse()
   .find((entry) => entry.scope === 'visual' && entry.kind === 'actual') ?? null);
 
-/** Single-page workflow sections (replaces the old inspector tabs). */
+/** Mount each tool on demand, then keep its draft while switching tabs. */
 type FlowSection = 'design' | 'composer' | 'references' | 'prompt' | 'preflight' | 'takes' | 'external';
 type CompactTab = 'overview' | FlowSection;
 
 const compactTab = ref<CompactTab>('overview');
-const activeFlowSection = ref<FlowSection>('design');
+const visited = ref(new Set<CompactTab>(['overview']));
+const inspector = ref<HTMLElement>();
+const stage = ref<InstanceType<typeof ShotStage>>();
 const moreControlsOpen = ref(false);
 
-/** The composer is an optional local rehearsal. It stays collapsed and
- * unmounted until asked for, so p5 never loads on a normal shot visit. */
-const composerOpen = ref(false);
-const composerMounted = ref(false);
-
-function openComposer(): void {
-  composerOpen.value = true;
-  composerMounted.value = true;
-}
-
-function toggleComposer(): void {
-  if (composerOpen.value) composerOpen.value = false;
-  else openComposer();
+// Load the project media catalogue only for tools that browse or bind assets.
+let mediaReady = false;
+function ensureMedia(){
+  if (!mediaReady) void loadMedia().catch(err => toasts.push({kind:'err', text:String(err)}));
 }
 
 function selectCompactTab(tab: CompactTab): void {
+  if (compactTab.value !== tab) {
+    inspector.value?.querySelectorAll<HTMLMediaElement>('video,audio').forEach(player => player.pause());
+  }
+  visited.value.add(tab);
   compactTab.value = tab;
-  if (tab === 'composer') openComposer();
+  if (tab === 'composer' || tab === 'references') ensureMedia();
+  if (tab === 'takes') stage.value?.pause();
+  void nextTick(() => {
+    const el = inspector.value;
+    if (!el) return;
+    (el.closest('.hf-inspector-body') ?? el).scrollTop = 0;
+    if (!props.compact && matchMedia('(max-width:980px)').matches) el.scrollIntoView({block:'start'});
+  });
 }
 
 function scrollToSection(section: FlowSection): void {
-  activeFlowSection.value = section;
-  if (section === 'composer') openComposer();
-  if (props.compact) {
-    compactTab.value = section;
-    return;
-  }
-  void nextTick(() => {
-    const el = document.getElementById(`sec-${section}`) ?? document.getElementById(section);
-    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  });
+  selectCompactTab(section);
 }
 const media = ref<MediaAsset[]>([]);
 const aiJobs = ref<Record<string, boolean>>({}); // actionKey -> in flight
@@ -133,7 +136,7 @@ const externalTask = ref('Plan Shot');
 const pasteText = ref('');
 const parseResult = ref<{ ok: boolean; plan?: DirectorPlan; error?: string } | null>(null);
 const planDirty = ref(false);
-const takesSection = ref<HTMLElement | null>(null);
+
 const megapixels = ref(1);
 
 // P1: AI availability comes from /api/ai/status, NOT from whether a render
@@ -224,17 +227,10 @@ const guideActionLabel = computed(() => {
   return tr(`shot.guide.action.${kind ?? 'export'}`);
 });
 
-function localizedNextAction(action: NextAction): NextAction {
-  const titleKey = `shot.guide.${action.kind}.title`;
-  const descriptionKey = `shot.guide.${action.kind}.description`;
-  const title = tr(titleKey);
-  const description = tr(descriptionKey);
-  return {
-    ...action,
-    title: title === titleKey ? action.title : title,
-    description: description === descriptionKey ? action.description : description,
-  };
-}
+const nextHint = computed(() => {
+  const action = sDetail.value?.guide.nextAction;
+  return action ? tr('room.hints.'+action.kind) : '';
+});
 
 function openGuideAction(action: NextAction) {
   if (action.kind === 'wait_render') {
@@ -259,8 +255,7 @@ const SECTION_FOR_QUERY: Record<string, FlowSection> = {
   design: 'design', takes: 'takes',
 };
 
-/** Deep links from other pages (?tab=…, ?guide=…, #takes) scroll the matching
- * section instead of switching a tab. */
+/** Select the tab indicated by a deep link. */
 function applyGuideQuery() {
   const hashTarget = route.hash ? SECTION_FOR_QUERY[route.hash.slice(1)] : undefined;
   const tabTarget = typeof route.query.tab === 'string' ? SECTION_FOR_QUERY[route.query.tab] : undefined;
@@ -307,13 +302,6 @@ function mediaOf(assetId: string): MediaAsset | null {
   return media.value.find((m) => m.id === assetId) ?? null;
 }
 
-function thumbOf(assetId: string): string | null {
-  const m = mediaOf(assetId);
-  if (!m) return null;
-  if (m.kind === 'image') return `/api/media/${m.id}`;
-  if (m.posterPath) return fileUrl(m.posterPath);
-  return null;
-}
 
 /** Stage preview when no Take is selected: newest candidate poster, else first-frame / bound reference image. */
 const firstFrameThumb = computed(() => {
@@ -322,13 +310,19 @@ const firstFrameThumb = computed(() => {
     .find((t) => t.status !== 'rejected' && t.posterPath);
   if (candidate?.posterPath) return fileUrl(candidate.posterPath);
   const firstFrame = sDetail.value?.bindings.find((x) => x.roles.includes('first_frame'));
-  if (firstFrame) return thumbOf(firstFrame.assetId);
+  if (firstFrame?.type === 'image') return mediaUrl(firstFrame.assetId);
   const firstImg = sDetail.value?.bindings.find((x) => x.type === 'image');
-  return firstImg ? thumbOf(firstImg.assetId) : null;
+  return firstImg ? mediaUrl(firstImg.assetId) : null;
 });
 
+let mediaRequest = 0;
 async function loadMedia() {
-  media.value = await get<MediaAsset[]>('/api/assets/media');
+  const token = ++mediaRequest;
+  const assets = await get<MediaAsset[]>('/api/assets/media');
+  if (token === mediaRequest) {
+    media.value = assets;
+    mediaReady = true;
+  }
 }
 
 async function reloadReferenceState() {
@@ -584,6 +578,7 @@ async function inheritContinuity() {
 }
 
 async function useTakeFrame(takeId: string, which: 'first' | 'last') {
+  if (!mediaReady) await loadMedia();
   const target = media.value.find((m) => m.label.includes(`Take ${takeId} ${which} frame`));
   if (!target) {
     toasts.push({ kind: 'err', text: tr('shot.toast.frameAssetNotFound', { takeId, frame: which === 'last' ? tr('shot.lastFrame') : tr('shot.firstFrame') }) });
@@ -631,7 +626,7 @@ function beforeUnload(e: BeforeUnloadEvent) {
   if (planDirty.value) e.preventDefault();
 }
 
-onBeforeRouteLeave(async () => {
+async function confirmLeave() {
   if (!planDirty.value) return true;
   return confirmDialog({
     title: tr('shot.plan.discardTitle'),
@@ -639,7 +634,9 @@ onBeforeRouteLeave(async () => {
     confirmLabel: tr('shot.plan.discardLabel'),
     danger: true,
   });
-});
+}
+onBeforeRouteLeave(confirmLeave);
+onBeforeRouteUpdate((to, from) => to.fullPath !== from.fullPath ? confirmLeave() : true);
 
 let off: (() => void) | null = null;
 let shotRefresh: Promise<void> | null = null;
@@ -672,19 +669,23 @@ function refreshShotAndRepairExpiredDuplicateGate(): Promise<void> {
   return shotRefresh;
 }
 
+let disposed = false;
 onMounted(async () => {
   await refreshShotAndRepairExpiredDuplicateGate();
+  if (disposed) return;
   applyGuideQuery();
   applyFocusRequest();
-  await loadMedia();
-  await project.refreshProviders();
-  await refreshAiStatus();
   window.addEventListener('beforeunload', beforeUnload);
   off = subscribeEvents((e) => {
-    const renderEvent = e.type.startsWith('render.job.') && 'shotId' in e && e.shotId === shotId;
+    if ('shotId' in e && e.shotId !== shotId) return;
+    const renderEvent = e.type.startsWith('render.job.') && 'shotId' in e;
     if (e.type === 'take.created' || e.type === 'shot.updated' || renderEvent) void refreshShotAndRepairExpiredDuplicateGate();
-    if (e.type === 'take.created') void loadMedia();
+    if (e.type === 'take.created') {
+      mediaReady = false;
+      if (visited.value.has('composer') || visited.value.has('references')) ensureMedia();
+    }
   });
+  await Promise.all([project.refreshProviders(), refreshAiStatus()]);
 });
 
 // Deep links (?guide=…, ?tab=…, #takes) scroll the matching workflow section.
@@ -693,6 +694,7 @@ watch(() => route.hash, (hash) => { if (hash) applyGuideQuery(); });
 watch(() => props.focusSection?.nonce, applyFocusRequest);
 
 onUnmounted(() => {
+  disposed = true;
   off?.();
   window.removeEventListener('beforeunload', beforeUnload);
 });
@@ -700,12 +702,12 @@ onUnmounted(() => {
 const flowNav = computed(() => {
   const missing = (sDetail.value?.requirements ?? []).filter((r) => r.level === 'required').length;
   return [
-    { id: 'design' as FlowSection, label: tr('shot.plan.shotDesign'), state: sPlan.value ? (planDirty.value ? 'dirty' : 'done') : 'todo' },
-    { id: 'references' as FlowSection, label: tr('shot.tab.references'), state: missing ? 'dirty' : 'done' },
+    { id: 'design' as FlowSection, label: tr('room.director'), state: sPlan.value ? (planDirty.value ? 'dirty' : 'done') : 'todo' },
+    { id: 'references' as FlowSection, label: tr('room.library'), state: missing ? 'dirty' : 'done' },
     { id: 'prompt' as FlowSection, label: tr('shot.tab.prompt'), state: latestPrompt() ? 'done' : 'todo' },
-    { id: 'preflight' as FlowSection, label: tr('shot.tab.preflight'), state: (sDetail.value?.preflights.length ?? 0) > 0 ? 'done' : 'todo' },
-    { id: 'takes' as FlowSection, label: 'Takes', count: sDetail.value?.takes.length ?? 0, state: (sDetail.value?.takes.length ?? 0) > 0 ? 'done' : 'todo' },
-    { id: 'composer' as FlowSection, label: tr('shot.composer.title'), state: 'todo' },
+    { id: 'preflight' as FlowSection, label: tr('room.render'), state: (sDetail.value?.preflights.length ?? 0) > 0 ? 'done' : 'todo' },
+    { id: 'takes' as FlowSection, label: tr('room.versions'), count: sDetail.value?.takes.length ?? 0, state: (sDetail.value?.takes.length ?? 0) > 0 ? 'done' : 'todo' },
+    { id: 'composer' as FlowSection, label: tr('room.motion'), state: 'todo' },
     { id: 'external' as FlowSection, label: tr('shot.tab.external'), state: 'todo' },
   ];
 });
@@ -814,16 +816,45 @@ function localizeRequirement(value: string): string {
 
 <template>
   <div v-if="sLoading" class="page muted">{{ tr('common.loading') }}</div>
-  <div v-else-if="sError" class="page badge bad">{{ sError }}</div>
+  <div v-else-if="sError && !sShot" class="page badge bad">{{ sError }}</div>
 
-  <div v-else-if="sShot" class="desk" :class="{ compact: props.compact }">
-    <!-- Breadcrumb + header -->
-    <div class="crumbs">
-      <router-link to="/shots" class="crumb-link">← Shotboard</router-link>
-      <span class="muted">/</span>
-      <span class="mono muted">{{ sShot.id }}</span>
+  <div v-else-if="sShot" :class="{ 'shot-room': !props.compact, wide: compactTab === 'composer' && !props.compact }">
+    <header v-if="!props.compact" class="command">
+      <RouterLink to="/shots"><DeskIcon name="back"/>{{tr('room.shots')}}</RouterLink>
+      <span>{{project.current?.meta.title}}</span>
+      <strong>{{sShot.title || sShot.id}}</strong>
+      <RouterLink :to="{path:'/studio',query:{node:'shot:'+shotId}}"><DeskIcon name="layers"/>{{tr('room.canvas')}}</RouterLink>
+      <button class="primary" @click="scrollToSection('preflight')"><DeskIcon name="scan"/>{{tr('shot.tab.preflight')}}</button>
+    </header>
+    <div v-if="!props.compact && sDetail" class="room-stage">
+      <nav class="neighbors" :aria-label="tr('room.jumpShot')">
+        <RouterLink v-if="sDetail.neighbors.previous" :to="'/shots/'+sDetail.neighbors.previous"><DeskIcon name="back"/>{{tr('mv.prevShot')}}</RouterLink>
+        <strong>{{tr('room.clip',{n:String(sShot.order).padStart(2,'0')})}}</strong>
+        <RouterLink v-if="sDetail.neighbors.next" :to="'/shots/'+sDetail.neighbors.next">{{tr('mv.nextShot')}}<DeskIcon name="next"/></RouterLink>
+      </nav>
+      <ShotStage ref="stage" :detail="sDetail" :fallback="firstFrameThumb" @versions="scrollToSection('takes')"/>
     </div>
-    <header class="desk-header">
+    <div ref="inspector" class="desk compact">
+    <p v-if="sError" role="alert">{{sError}}</p>
+    <!-- Shared inspector tabs -->
+    <nav class="compact-tabs" role="tablist" :aria-label="tr('room.controls')">
+      <button
+        v-for="tab in compactTabs"
+        :key="tab.id"
+        type="button"
+        role="tab"
+        class="compact-tab"
+        :class="[tab.state, { active: compactTab === tab.id }]"
+        :title="tab.id==='design' && planDirty ? tr('shot.plan.unsavedChanges') : tab.label"
+        :aria-selected="compactTab === tab.id"
+        @click="selectCompactTab(tab.id)"
+      >
+        <i v-if="tab.state" />
+        <span>{{ tab.label }}</span>
+        <b v-if="tab.count" class="num">{{ tab.count }}</b>
+      </button>
+    </nav>
+    <header v-show="compactTab==='overview'" class="desk-header">
       <div class="desk-title-row">
         <div class="row wrap grow">
           <h1>{{ sShot.title || sShot.id }}</h1>
@@ -847,8 +878,12 @@ function localizeRequirement(value: string): string {
         </button>
       </div>
 
-      <!-- Compact 4-item primary parameter bar -->
-      <div v-if="!props.compact || compactTab === 'overview'" class="primary-params" :class="{ 'has-mp': activeProvider?.id === 'runninghub' }">
+      <p v-if="sShot.purpose" class="purpose">{{sShot.purpose}}</p>
+      <button v-if="referenceImages.length" class="bound-images" @click="scrollToSection('references')">
+        <span>{{tr('shot.tab.references')}} · {{referenceImages.length}}</span>
+        <img v-for="b in referenceImages.slice(0,4)" :key="b.assetId" :src="mediaThumbUrl(b.assetId)" alt="" loading="lazy"/>
+      </button>
+      <div class="primary-params" :class="{ 'has-mp': activeProvider?.id === 'runninghub' }">
         <label class="param-cell param-mode">
           <span class="ctl-label">{{ tr('shot.h3Mode') }}</span>
           <select v-model="sShot.h3Mode" @change="s.updateShot({ h3Mode: sShot?.h3Mode ?? 't2va' })">
@@ -883,7 +918,7 @@ function localizeRequirement(value: string): string {
         </label>
       </div>
 
-      <div v-if="(!props.compact || compactTab === 'overview') && (secondarySummary.length || (renderReadiness?.canResolveFrame && !renderReadiness.ready))" class="param-chips">
+      <div v-if="(secondarySummary.length || (renderReadiness?.canResolveFrame && !renderReadiness.ready))" class="param-chips">
         <span v-for="item in secondarySummary" :key="item" class="badge no-dot">{{ item }}</span>
         <span class="badge no-dot">{{ functionLabel(sShot.shotFunction) }}</span>
         <button v-if="renderReadiness?.canResolveFrame && !renderReadiness.ready" class="sm" @click="resolveRenderDependency">{{ tr('shot.bindPreviousLastFrame') }}</button>
@@ -942,51 +977,35 @@ function localizeRequirement(value: string): string {
       </div>
     </header>
 
-    <!-- Studio Inspector compact tab bar -->
-    <nav v-if="props.compact" class="compact-tabs" role="tablist">
-      <button
-        v-for="tab in compactTabs"
-        :key="tab.id"
-        type="button"
-        role="tab"
-        class="compact-tab"
-        :class="[tab.state, { active: compactTab === tab.id }]"
-        :aria-selected="compactTab === tab.id"
-        @click="selectCompactTab(tab.id)"
-      >
-        <i v-if="tab.state" />
-        <span>{{ tab.label }}</span>
-        <b v-if="tab.count" class="num">{{ tab.count }}</b>
-      </button>
-    </nav>
 
-    <section v-if="sDetail?.guide && (!props.compact || compactTab === 'overview')" class="panel shot-guide">
-      <GuideStepper :stages="sDetail.guide.state.steps" :compact="props.compact" class="shot-guide-steps" />
+
+    <section v-if="sDetail?.guide && (compactTab === 'overview')" class="panel shot-guide">
+      <GuideStepper v-if="props.compact" :stages="sDetail.guide.state.steps" compact class="shot-guide-steps" />
       <div class="next-action">
         <div class="next-copy">
           <span class="next-kicker">{{ tr('shot.nextStep') }}</span>
-          <strong>{{ localizedNextAction(sDetail.guide.nextAction).title }}</strong>
-          <span class="muted">{{ localizedNextAction(sDetail.guide.nextAction).description }}</span>
+          <span class="muted">{{ nextHint }}</span>
         </div>
-        <button class="primary sm" @click="openGuideAction(sDetail.guide.nextAction)">{{ guideActionLabel }}</button>
+        <button class="sm" @click="openGuideAction(sDetail.guide.nextAction)">{{ guideActionLabel }}</button>
       </div>
     </section>
 
-    <!-- Workflow layout: 2-col desktop desk OR focused tabbed studio inspector -->
+    <!-- Standalone workspace and Studio share the same tools. -->
     <div class="workspace-grid">
-      <aside v-show="!props.compact || compactTab === 'overview'" class="side-col">
-        <section class="stage panel">
+      <aside v-show="compactTab === 'overview'" class="side-col">
+        <button v-if="sSelected && !props.compact" class="sm ghost" @click="guarded(() => s.rejectTake(sSelected!.id), tr('shot.toast.selectionCancelled'))">{{sSelected.id}} · {{ tr('shot.takes.cancelSelection') }}</button>
+        <section v-if="props.compact" class="stage panel">
           <div class="panel-title spread">
             <span>{{ tr('shot.directorMonitor') }}</span>
-            <span v-if="sSelected" class="badge ok no-dot">SELECTED {{ sSelected.id }}</span>
+            <span v-if="sSelected" class="badge ok no-dot">{{ tr('studio.take.selected') }} {{ sSelected.id }}</span>
           </div>
           <div class="panel-body">
             <VideoPlayer
               v-if="sSelected"
               :src="takeVideoUrl(sSelected.id)"
               :poster="sSelected.posterPath ? fileUrl(sSelected.posterPath) : undefined"
-              :label="`Selected take ${sSelected.id}`"
-              :max-height="props.compact ? 240 : 420"
+              :label="tr('studio.take.selected')+' '+sSelected.id"
+              :max-height="240"
             />
             <div v-else class="empty-stage">
               <img v-if="firstFrameThumb" :src="firstFrameThumb" class="ff-preview" alt="first frame" />
@@ -1050,19 +1069,8 @@ function localizeRequirement(value: string): string {
         </div>
       </aside>
 
-      <div v-show="!props.compact || compactTab !== 'overview'" class="flow-col">
-        <nav v-if="!props.compact" class="flow-nav">
-          <button v-for="item in flowNav" :key="item.id" class="flow-chip" :class="[item.state, { active: activeFlowSection === item.id }]" @click="scrollToSection(item.id)">
-            <i />{{ item.label }}<span v-if="item.count" class="flow-chip-count num">{{ item.count }}</span>
-          </button>
-        </nav>
-
-        <section v-show="!props.compact || compactTab === 'design'" id="sec-design" class="flow-section">
-          <div class="flow-head">
-            <span class="flow-step">1</span>
-            <strong>{{ tr('shot.plan.shotDesign') }}</strong>
-            <span v-if="planDirty" class="badge warn">{{ tr('shot.plan.unsavedChanges') }}</span>
-          </div>
+      <div v-show="compactTab !== 'overview'" class="flow-col">
+        <section v-if="visited.has('design')" v-show="compactTab === 'design'" id="sec-design" class="flow-section">
           <PlanEditor
             :plan="editorPlan"
             :ai-enabled="aiEnabled"
@@ -1075,19 +1083,9 @@ function localizeRequirement(value: string): string {
           />
         </section>
 
-        <section v-show="!props.compact || compactTab === 'composer'" id="sec-composer" class="flow-section">
-          <div class="flow-head">
-            <span class="flow-step">2</span>
-            <strong>{{ tr('shot.composer.title') }}</strong>
-            <span class="badge no-dot">{{ tr('shot.composer.optional') }}</span>
-            <button v-if="!props.compact" class="sm ghost composer-toggle" type="button" @click="toggleComposer">
-              {{ composerOpen ? tr('shot.composer.collapse') : tr('shot.composer.expand') }}
-            </button>
-          </div>
-          <p v-if="!composerOpen && !props.compact" class="muted composer-summary">{{ tr('shot.composer.summary') }}</p>
-          <div v-show="composerOpen || props.compact" class="composer-body">
+        <section v-if="visited.has('composer')" v-show="compactTab === 'composer'" id="sec-composer" class="flow-section">
+          <div class="composer-body">
             <ShotComposerHost
-              v-if="composerMounted && sShot"
               :shot="sShot"
               :media="media"
               :modes="availableModes"
@@ -1096,11 +1094,7 @@ function localizeRequirement(value: string): string {
           </div>
         </section>
 
-        <section v-show="!props.compact || compactTab === 'references'" id="sec-references" class="flow-section">
-          <div class="flow-head">
-            <span class="flow-step">3</span>
-            <strong>{{ tr('shot.tab.references') }}</strong>
-          </div>
+        <section v-if="visited.has('references')" v-show="compactTab === 'references'" id="sec-references" class="flow-section">
           <div class="requirements-row">
             <div v-for="r in sDetail?.requirements ?? []" :key="r.kind" class="req-item">
               <span :class="['badge', r.level === 'ok' ? 'ok' : r.level === 'required' ? 'bad' : 'no-dot muted']">
@@ -1134,11 +1128,7 @@ function localizeRequirement(value: string): string {
           <ShotProductionPanel :shot="sShot" @updated="s.load" />
         </section>
 
-        <section v-show="!props.compact || compactTab === 'prompt'" id="sec-prompt" class="flow-section">
-          <div class="flow-head">
-            <span class="flow-step">4</span>
-            <strong>{{ tr('shot.tab.prompt') }}</strong>
-          </div>
+        <section v-if="visited.has('prompt')" v-show="compactTab === 'prompt'" id="sec-prompt" class="flow-section">
           <PromptPanel
             :prompts="sDetail?.prompts ?? []"
             :current-mode="sShot.h3Mode"
@@ -1149,11 +1139,7 @@ function localizeRequirement(value: string): string {
           />
         </section>
 
-        <section v-show="!props.compact || compactTab === 'preflight'" id="sec-preflight" class="flow-section">
-          <div class="flow-head">
-            <span class="flow-step">5</span>
-            <strong>{{ tr('shot.tab.preflight') }}</strong>
-          </div>
+        <section v-if="visited.has('preflight')" v-show="compactTab === 'preflight'" id="sec-preflight" class="flow-section">
           <PreflightPanel
             :shot-id="shotId"
             :megapixels="megapixels"
@@ -1170,16 +1156,12 @@ function localizeRequirement(value: string): string {
           />
         </section>
 
-        <section v-show="!props.compact || compactTab === 'takes'" id="sec-takes" ref="takesSection" class="flow-section takes-section">
-          <div class="flow-head">
-            <span class="flow-step">6</span>
-            <strong>Takes</strong>
-            <span class="muted">{{ tr('shot.takes.count', { n: sDetail?.takes.length ?? 0 }) }} · {{ tr('shot.takes.shotVsTake') }}</span>
-          </div>
+        <section v-if="visited.has('takes')" v-show="compactTab === 'takes'" id="sec-takes" class="flow-section takes-section">
           <RouterLink v-if="!props.compact && typeof route.query.cut === 'string'" :to="{ path: '/timeline', query: { cut: route.query.cut } }">
             ← {{ tr('cut.timeline') }}
           </RouterLink>
           <TakesPanel
+            :visible="compactTab === 'takes'"
             :revise-take-id="!props.compact && typeof route.query.revise === 'string' ? route.query.revise : undefined"
             :takes="sDetail?.takes ?? []"
             :prompts="sDetail?.prompts ?? []"
@@ -1207,11 +1189,7 @@ function localizeRequirement(value: string): string {
           </div>
         </section>
 
-        <section v-show="!props.compact || compactTab === 'external'" id="sec-external" class="flow-section">
-          <div class="flow-head">
-            <span class="flow-step">7</span>
-            <strong>{{ tr('shot.tab.external') }}</strong>
-          </div>
+        <section v-if="visited.has('external')" v-show="compactTab === 'external'" id="sec-external" class="flow-section">
           <div class="external-flow">
             <header class="external-intro">
               <strong>{{ tr('shot.external.title') }}</strong>
@@ -1273,14 +1251,12 @@ function localizeRequirement(value: string): string {
       </div>
     </div>
 
+    </div>
   </div>
 </template>
 
 <style scoped>
 .desk { padding: 18px 28px 44px; max-width: 1720px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
-.crumbs { display: flex; align-items: center; gap: 8px; font-size: 12px; }
-.crumb-link { color: var(--text-2); }
-.crumb-link:hover { color: var(--accent-text); text-decoration: none; }
 .desk-header { display: flex; flex-direction: column; gap: 10px; }
 .desk-title-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .desk-header h1 { font-size: 24px; line-height: 1.2; margin: 0; font-weight: 700; letter-spacing: -0.025em; }
@@ -1321,34 +1297,8 @@ function localizeRequirement(value: string): string {
 
 /* single-page workflow layout */
 .workspace-grid { display: grid; grid-template-columns: minmax(300px, 380px) minmax(0, 1fr); gap: 16px; align-items: start; }
-@media (max-width: 1260px) {
-  .desk:not(.compact) .workspace-grid { grid-template-columns: minmax(0, 1fr); }
-  .desk:not(.compact) .side-col { position: static; }
-  .desk:not(.compact) .shot-guide { grid-template-columns: minmax(0, 1fr); gap: 12px; }
-  .desk:not(.compact) .next-action { padding-left: 0; padding-top: 10px; border-left: 0; border-top: 1px solid var(--line); }
-}
 .side-col { position: sticky; top: 14px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .flow-col { min-width: 0; display: flex; flex-direction: column; gap: 14px; }
-.flow-nav {
-  position: sticky; top: 0; z-index: 6;
-  display: flex; gap: 6px; flex-wrap: wrap;
-  padding: 8px 0 10px; margin-bottom: 2px;
-  background: color-mix(in srgb, var(--bg) 92%, transparent);
-  backdrop-filter: blur(8px);
-  border-bottom: 1px solid var(--line);
-}
-.flow-chip {
-  display: inline-flex; align-items: center; gap: 6px;
-  padding: 5px 10px; border: 1px solid var(--line); border-radius: var(--radius-pill);
-  background: var(--bg-2); color: var(--text-2); font-size: 12px;
-}
-.flow-chip:hover { border-color: var(--line-2); color: var(--text); }
-.flow-chip.active { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
-.flow-chip i { width: 6px; height: 6px; border-radius: 50%; background: var(--line-3); }
-.flow-chip.done i { background: var(--ok); }
-.flow-chip.dirty i { background: var(--warn); }
-.flow-chip-count { font-size: 10.5px; padding: 0 5px; border-radius: 999px; background: var(--bg-subtle); color: var(--text-3); }
-
 /* structured continuity summary */
 .cont-dots { gap: 4px; }
 .cont-pill {
@@ -1376,11 +1326,9 @@ function localizeRequirement(value: string): string {
 .raw-json-details summary { cursor: pointer; font-size: 11px; color: var(--text-3); user-select: none; }
 .raw-json-details summary:hover { color: var(--text-2); }
 
-.composer-toggle { margin-left: auto; }
-.composer-summary { margin: 0; }
 .composer-body { min-width: 0; }
 .flow-section {
-  display: grid; gap: 12px; min-width: 0;
+  display: grid; grid-template-columns:minmax(0,1fr);gap: 12px; min-width: 0;
   padding: 16px 18px;
   background: var(--bg-2);
   border: 1px solid var(--line);
@@ -1388,9 +1336,6 @@ function localizeRequirement(value: string): string {
   box-shadow: var(--shadow-1);
   scroll-margin-top: 60px;
 }
-.flow-head { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
-.flow-head strong { font-size: 14px; }
-.flow-step { display: grid; place-items: center; width: 21px; height: 21px; border-radius: 6px; background: var(--accent-soft); color: var(--accent-text); font-size: 11px; font-weight: 700; flex: none; font-variant-numeric: tabular-nums; }
 .requirements-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .req-item { display: flex; align-items: center; gap: 6px; }
 .stage, .inspector { min-width: 0; }
@@ -1430,12 +1375,57 @@ function localizeRequirement(value: string): string {
 .state-box { font-size: 11px; white-space: pre-wrap; background: var(--inset); border: 1px solid var(--line); border-radius: 6px; padding: 8px; margin: 6px 0 0; max-height: 180px; overflow: auto; }
 .ai-note { margin-top: 10px; }
 .ai-text { font-family: var(--mono); font-size: 12px; white-space: pre-wrap; padding: 10px; margin: 0; color: var(--text-2); }
+
+.shot-room{height:100%;display:grid;grid-template-columns:minmax(0,1fr) clamp(398px,32vw,530px);grid-template-rows:58px minmax(0,1fr);background:var(--bg-2)}
+.command,.neighbors,.command a,.neighbors a,.command button{display:flex;align-items:center;gap:7px}
+.command{grid-column:1/-1;gap:20px;padding:0 18px;border-bottom:1px solid var(--line);font-size:14px}
+.command a,.neighbors a{flex:none;color:var(--text-2);min-height:36px}
+.command a:hover,.neighbors a:hover{color:var(--accent-text);text-decoration:none}
+.command span,.command strong{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.command span{color:var(--text-2)}
+.command strong{margin-right:auto}
+.command button{flex:none}
+.room-stage{display:grid;grid-template-rows:48px minmax(0,1fr);min-width:0;min-height:0}
+.neighbors{display:grid;grid-template-columns:1fr auto 1fr;padding:0 18px;font-size:13px}
+.neighbors strong{grid-column:2;font:600 14px var(--mono)}
+.neighbors a:last-child{grid-column:3;justify-self:end}
+.shot-room .desk.compact{width:100%;overflow:auto;min-height:0;border-left:1px solid var(--line);scrollbar-width:thin}
+.desk.compact>*{flex:none;min-width:0}
+.desk.compact .compact-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:4px 6px;gap:2px}
+.compact-tab{white-space:normal;justify-content:center;padding:8px 2px;line-height:1.3}
+.compact-tab:hover{background:var(--bg-muted)}
+.compact-tab.active{background:var(--accent-soft);border-radius:5px}
+.compact-tab.active::after{display:none}
+.desk.compact .compact-tab i{display:none}
+.desk.compact .compact-tab.dirty i{display:block;flex:none}
+.desk.compact .purpose{line-height:1.65;overflow-wrap:anywhere;margin:0;color:var(--text-2)}
+.shot-room .desk.compact .desk-header{padding:20px;gap:14px}
+.shot-room .desk.compact h1{font-size:18px;line-height:1.4;overflow-wrap:anywhere}
+.shot-room .desk.compact .next-action{padding-top:0;border:0}
+.shot-room .desk.compact .primary-params{background:none;padding:0;border:0;gap:12px}
+.bound-images{display:flex;flex-wrap:wrap;text-align:left;gap:6px;padding:0;border:none;background:none;color:var(--text-2)}
+.bound-images span{width:100%}
+.bound-images img{width:23%;aspect-ratio:4/3;object-fit:cover;border-radius:6px}
+@media(max-width:980px){
+  .shot-room{height:auto;display:block}
+  .shot-room .desk.compact{overflow:visible;border-left:0}
+  .command{gap:10px;min-height:50px;padding:6px 10px}
+  .command span,.command a svg,.command button svg{display:none}
+  .command button{max-width:36%;white-space:normal;line-height:1.25}
+  .neighbors{padding:0 8px;font-size:12px}
+  .neighbors strong{font-size:12px}
+  .neighbors a{gap:0}
+  .command strong{font-size:13px}
+  .command button{font-size:12px;padding:6px}
+  .room-stage{grid-template-rows:40px auto}
+  .desk.compact .flow-col,.desk.compact .side-col{min-width:0;overflow-x:auto}
+}
 </style>
 
 <style scoped>
 /* Compact tabbed mode for Studio Inspector */
 .desk.compact { padding: 0 0 24px; max-width: none; gap: 0; }
-.desk.compact .crumbs { display: none; }
+
 .desk.compact .desk-header { padding: 10px 14px 10px; gap: 8px; border-bottom: 1px solid var(--line); background: var(--bg-2); }
 .desk.compact .desk-header h1 { font-size: 15.5px; }
 .desk.compact .primary-params { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 8px; gap: 6px; background: var(--bg-3); }
@@ -1479,5 +1469,5 @@ function localizeRequirement(value: string): string {
 .desk.compact .side-col { position: static; gap: 12px; }
 .desk.compact .stage .empty-stage { min-height: 150px; }
 .desk.compact .flow-section { padding: 0; border: 0; background: transparent; box-shadow: none; }
-.desk.compact .flow-head { display: none; }
+.shot-room.wide{grid-template-columns:minmax(0,1fr) minmax(0,55%)}
 </style>

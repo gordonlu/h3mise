@@ -45,6 +45,7 @@ import { submitRender, RenderSubmitError, expectedBatchJobsError } from '../modu
 import * as takesMod from '../modules/takes.js';
 import * as supervisor from '../modules/script-supervisor.js';
 import * as continuityMod from '../modules/continuity.js';
+import { timelinePeaks } from '../modules/timeline-peaks.js';
 import { inspectCut, planCut, previewCut, reviewTimeline } from '../modules/cut-review.js';
 import * as timelineMod from '../modules/timeline.js';
 import * as audioLinesMod from '../modules/audio-lines.js';
@@ -906,9 +907,16 @@ export function buildRoutes(services: AppServices): App {
   app.get('/api/shots/:id', (c) => {
     const ctx = p(c);
     const shot = shotsMod.getShot(ctx, c.req.param('id'));
+    const neighbors=shotsMod.shotNeighbors(ctx,shot);
+    if(c.req.query('view')==='summary'){
+      const {id,title,order,status,aspectRatio,durationSeconds,h3Mode,purpose}=shot;
+      const takes=ctx.db.get<{count:number;selected:string|null}>(
+        "SELECT COUNT(*) AS count, MAX(CASE WHEN status='selected' THEN id END) AS selected FROM takes WHERE shot_id=?",[id]);
+      return c.json({id,title:title.slice(0,120),order,status,aspectRatio,durationSeconds,h3Mode,purpose:purpose.slice(0,240),neighbors,takes});
+    }
     assetsMod.ensureShotEntityImageBindings(ctx, shot);
     return c.json({
-      shot,
+      shot,neighbors,
       renderReadiness: shotsMod.renderReadiness(ctx, shot),
       plans: directorMod.listPlanVersions(ctx, shot.id),
       prompts: promptMod.listPrompts(ctx, shot.id),
@@ -2018,7 +2026,18 @@ export function buildRoutes(services: AppServices): App {
 
   app.get('/api/timeline', (c) => c.json(timelineMod.getTimeline(p(c))));
   app.get('/api/timeline/review', (c) => c.json(reviewTimeline(p(c))));
-  app.get('/api/timeline/cut', (c) => c.json(inspectCut(p(c), c.req.query())));
+  app.get('/api/timeline/peaks', async c => {
+    const ctx = p(c);
+    if (c.req.query('projectId') !== ctx.meta.id) return c.json({error:'stale project'},409);
+    return c.json(await timelinePeaks(ctx,services.ffmpeg,c.req.query('clipId') ?? ''));
+  });
+  app.get('/api/timeline/cut', async c => {
+    const ctx=p(c), cut=inspectCut(ctx,c.req.query());
+    if(c.req.query('includePeaks')==='1' && 'clipId' in cut) {
+      return c.json({...cut,peaks:await timelinePeaks(ctx,services.ffmpeg,cut.clipId)});
+    }
+    return c.json(cut);
+  });
   app.post('/api/timeline/preview', async (c) => {
     const ctx = p(c);
     const body = await c.req.json();
@@ -2851,6 +2870,15 @@ export function buildRoutes(services: AppServices): App {
     try {
       canvasMod.resolveActiveStory(ctx, c.req.query('storyId'));
       const graph = canvasMod.buildCanvasGraph(ctx);
+      if(c.req.query('view')==='summary'){
+        const {lane,offset='0',limit='6'}=c.req.query();
+        const start=Number(offset),size=Number(limit);
+        if(!Number.isSafeInteger(start)||start<0||!Number.isInteger(size)||size<1||size>12)return c.json({error:'invalid page'},400);
+        const rows=lane?graph.nodes.filter(n=>n.lane===lane):graph.nodes;
+        const items=rows.slice(start,start+size).map(n=>({id:n.id,lane:n.lane,title:n.title.slice(0,96),
+          ...(n.kind==='shot'?{order:n.data.order,status:n.data.userStatus,takes:n.data.takeCount,selected:n.data.selectedTakeId}:{})}));
+        return c.json({revision:graph.revision,total:rows.length,items,nextOffset:start+size<rows.length?start+size:null});
+      }
       const etag = `"${graph.revision}"`;
       const ifNoneMatch = c.req.header('if-none-match');
       if (ifNoneMatch && ifNoneMatch.replace(/^W\//, '').replace(/"/g, '') === graph.revision) {

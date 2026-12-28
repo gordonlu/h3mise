@@ -21,6 +21,7 @@ import type {
 
 export interface ShotDetail {
   shot: Shot;
+  neighbors:{previous:string|null;next:string|null};
   renderReadiness: ShotRenderReadiness;
   plans: DirectorPlanVersion[];
   prompts: PromptVersion[];
@@ -53,15 +54,18 @@ export function useShot(shotId: string) {
   const latestPrompt = computed(() => detail.value?.prompts.filter((prompt) => prompt.stage === 'final').at(-1) ?? null);
   const selectedTake = computed(() => detail.value?.takes.find((t) => t.status === 'selected') ?? null);
 
+  let requestId=0;
   async function load() {
-    loading.value = true;
+    const request=++requestId;
+    loading.value = !detail.value;
     error.value = '';
     try {
-      detail.value = await get<ShotDetail>(`/api/shots/${shotId}`);
+      const result = await get<ShotDetail>(`/api/shots/${shotId}`);
+      if(request===requestId)detail.value=result;
     } catch (e) {
-      error.value = e instanceof Error ? e.message : String(e);
+      if(request===requestId)error.value = e instanceof Error ? e.message : String(e);
     } finally {
-      loading.value = false;
+      if(request===requestId)loading.value = false;
     }
   }
 

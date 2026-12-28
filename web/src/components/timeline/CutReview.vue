@@ -4,7 +4,7 @@ import { timelineClipDuration, timelineStarts, type TimelineReview, type CutPrev
 import { fileUrl, get, post, takeVideoUrl } from '../../api/client';
 import { locale, t } from '../../stores/locale';
 
-const props = defineProps<{ edit: TimelineReview; clipId: string | null; seekAt?: number; playJoin?: boolean }>();
+const props = defineProps<{ edit: TimelineReview; initialTake?:string; clipId: string | null; seekAt?: number; playJoin?: boolean }>();
 const emit = defineEmits<{
   close: []; refresh: []; audition: [clipId: string, seconds: number]; replaced: [changeId: string];
 }>();
@@ -147,7 +147,7 @@ function locate() {
 
 watch(sourceIn, discard, { flush: 'sync' });
 onMounted(() => {
-  choose(options.value[0]?.id ?? '');
+  choose(options.value.find(v=>v.id===props.initialTake)?.id ?? options.value[0]?.id ?? '');
   panel.value?.scrollIntoView({ block: 'nearest' });
   void preview();
 });

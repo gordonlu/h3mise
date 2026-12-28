@@ -77,6 +77,7 @@ export interface ShotNodeData {
   dependencyReady: boolean;
   castChips: Array<{ entityId: string; name: string; kind: EntityKind; imageAssetId: string | null }>;
   missingRequired: string[];
+  purpose?: string;
   coverPath: string | null;
   previewTakeId: string | null;
   hasPlan: boolean;

@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, onBeforeUnmount, ref } from 'vue';
 import { useRouter } from 'vue-router';
-import { get, post, del, fileUrl, mediaUrl, takeVideoUrl } from '../api/client';
+import { get, post, del, fileThumbUrl, mediaThumbUrl, takeVideoUrl } from '../api/client';
 import { useProjectStore } from '../stores/project';
 import { useToastStore } from '../stores/toast';
 import { useRenderStore } from '../stores/render';
@@ -9,7 +9,7 @@ import { useAiStore } from '../stores/ai';
 import { confirmDialog } from '../stores/confirm';
 import { usePaidAction } from '../composables/usePaidAction';
 import { t } from '../stores/locale';
-import { H3_MODE_LABEL, H3_MODES, SHOT_STATUS_LABEL, SHOT_USER_STATUS, SHOT_USER_STATUS_LABEL } from '@h3mise/shared';
+import { H3_MODE_LABEL, H3_MODES, SHOT_USER_STATUS, SHOT_USER_STATUS_LABEL } from '@h3mise/shared';
 import type { RenderBatchPlan, RenderBatchPrepareResult, RenderBatchShotStage, RenderJob, Shot, ShotRenderReadiness, ShotStatus } from '@h3mise/shared';
 import EmptyState from '../components/EmptyState.vue';
 import CopilotRail from '../components/CopilotRail.vue';
@@ -45,6 +45,14 @@ const batchBusy = ref(false);
 const batchOpen = ref(false);
 /** Hover-to-preview: the card whose Take video is playing inline. */
 const hoveredId = ref<string | null>(null);
+const showCopilot = ref(false);
+let previewTimer: ReturnType<typeof setTimeout> | undefined;
+function hover(id?:string) {
+  clearTimeout(previewTimer);
+  hoveredId.value = null;
+  if (id) previewTimer = setTimeout(() => { hoveredId.value = id; }, 350);
+}
+onBeforeUnmount(() => clearTimeout(previewTimer));
 const storyHasContent = ref(false);
 const autoBusy = ref(false);
 const aiAvailable = computed(() => ai.configured || ai.agentAttached);
@@ -102,8 +110,8 @@ function nextAction(shot: ShotCard): string {
 }
 
 function coverUrl(shot: ShotCard): string | null {
-  if (shot.cover) return fileUrl(shot.cover);
-  if (shot.coverAssetId) return mediaUrl(shot.coverAssetId);
+  if (shot.cover) return fileThumbUrl(shot.cover,640);
+  if (shot.coverAssetId) return mediaThumbUrl(shot.coverAssetId,640);
   return null;
 }
 
@@ -112,14 +120,16 @@ function formatDuration(seconds: number): string {
   return Number.isInteger(rounded) ? `${rounded}s` : `${rounded.toFixed(1)}s`;
 }
 
+const entityNames = computed(() => new Map(entities.value.map(e=>[e.id,e.name])));
 function entityName(id: string | null): string {
   if (!id) return '';
-  return entities.value.find((e) => e.id === id)?.name ?? id;
+  return entityNames.value.get(id) ?? id;
 }
 
 async function load() {
   shots.value = await get<ShotCard[]>('/api/shots');
   entities.value = await get<Array<{ id: string; name: string; kind: string }>>('/api/assets/entities');
+  if (shots.value.length) return;
   try {
     const story = await get<{ body?: string }>('/api/story');
     storyHasContent.value = Boolean((story.body ?? '').trim());
@@ -303,11 +313,11 @@ onMounted(load);
 </script>
 
 <template>
-  <div class="page">
+  <div class="page shot-board">
     <div class="page-head">
       <div>
         <h1>{{ t('pages.shots.title') }}</h1>
-        <p>{{ t('pages.shots.subtitle') }}</p>
+        <span class="muted">{{project.current?.meta.title}}</span>
       </div>
       <div class="head-side">
         <div class="shot-summary" :aria-label="t('pages.shots.summaryAria')">
@@ -333,6 +343,7 @@ onMounted(load);
         <option v-for="(_, key) in SHOT_USER_STATUS_LABEL" :key="key" :value="key">{{ statusLabel(String(key)) }}</option>
       </select>
       <span class="toolbar-result">{{ t('pages.shots.showing', { n: filtered.length }) }}</span>
+      <button class="copilot-toggle" :aria-pressed="showCopilot" @click="showCopilot=!showCopilot">{{t('copilot.title')}}</button>
       <button class="batch-trigger" @click="batchOpen ? batchOpen = false : analyzeBatch()">{{ batchOpen ? t('workflow.shots.hideBatchGeneration') : t('workflow.shots.batchGeneration') }}</button>
     </div>
 
@@ -425,18 +436,18 @@ onMounted(load);
       </div>
     </div>
 
-    <div class="board-layout">
+    <div class="board-layout" :class="{expanded:showCopilot}">
       <div class="board">
       <router-link
-        v-for="(s, i) in filtered"
+        v-for="s in filtered"
         :key="s.id"
         :to="`/shots/${s.id}`"
         class="card panel"
-        @mouseenter="hoveredId = s.id"
-        @mouseleave="hoveredId = null"
+        @mouseenter="hover(s.previewTakeId ? s.id : undefined)"
+        @mouseleave="hover()"
       >
         <div class="cover" :class="{ 'no-cover': !coverUrl(s) }">
-          <img v-if="coverUrl(s)" :src="coverUrl(s)!" :alt="s.title" loading="lazy" />
+          <img v-if="coverUrl(s)" :src="coverUrl(s)!" :alt="s.title" loading="lazy" decoding="async" />
           <video
             v-if="hoveredId === s.id && s.previewTakeId"
             class="cover-preview"
@@ -446,20 +457,20 @@ onMounted(load);
             autoplay
             playsinline
           />
-          <span v-if="!coverUrl(s) && hoveredId !== s.id" class="cover-idx">SHOT<br />{{ String(i + 1).padStart(2, '0') }}</span>
+          <span v-if="!coverUrl(s) && hoveredId !== s.id" class="cover-idx">{{t('room.shots')}}<br />{{ String(s.order).padStart(2, '0') }}</span>
           <span v-if="hoveredId === s.id && s.previewTakeId" class="preview-chip">{{ t('pages.shots.preview') }}</span>
           <span class="cover-duration">{{ formatDuration(s.durationSeconds) }}</span>
         </div>
         <div class="card-body">
           <div class="card-heading">
-            <span class="shot-number">{{ String(i + 1).padStart(2, '0') }}</span>
+            <span class="shot-number">{{ String(s.order).padStart(2, '0') }}</span>
             <span class="card-title">{{ s.title || s.id }}</span>
-            <span :class="['st', `st-${SHOT_USER_STATUS[s.status]}`]" :title="t('pages.shots.internalStatus', { status: SHOT_STATUS_LABEL[s.status] })">
+            <span :class="['st', `st-${SHOT_USER_STATUS[s.status]}`]" :title="t('pages.shots.internalStatus', { status: t('shot.status.internal.'+s.status) })">
               <i />{{ statusLabel(SHOT_USER_STATUS[s.status]) }}
             </span>
-            <button class="ghost danger shot-delete" :title="t('workflow.shots.deleteShotIncludingItsPlanPromptsTakes')" :aria-label="t('workflow.shots.deleteShotIncludingItsPlanPromptsTakes')" @click.stop.prevent="deleteShot(s)">🗑</button>
+            <button class="ghost danger shot-delete" :title="t('workflow.shots.deleteShotIncludingItsPlanPromptsTakes')" :aria-label="t('workflow.shots.deleteShotIncludingItsPlanPromptsTakes')" @click.stop.prevent="deleteShot(s)"><svg width="15" height="15" viewBox="0 0 20 20" stroke="currentColor" fill="none" stroke-width="1.5"><path d="M2 5h16M7 5V2h6v3M5 5l1 12h8l1-12M9 8v6m2-6v6"/></svg></button>
           </div>
-          <div class="muted purpose">{{ s.purpose || '—' }}</div>
+          <div v-if="!s.cover && !s.coverAssetId" class="muted purpose">{{ s.purpose || '—' }}</div>
           <div class="shot-meta">
             <span>{{ modeLabel(s.h3Mode ?? 't2va') }}</span>
             <span>{{ functionLabel(s.shotFunction) }}</span>
@@ -471,14 +482,14 @@ onMounted(load);
             <span>{{ s.missing.join('、') }}</span>
           </div>
           <div class="spread card-foot">
-            <span class="take-info">{{ s.takeCount }} Takes · {{ s.selectedTakeId ? t('workflow.shots.selected') : t('workflow.shots.notSelected') }}</span>
-            <span v-if="s.risk" :class="['risk-text', `risk-${RISK_BADGE[s.risk]}`]" :title="t('pages.shots.lastRisk')">Risk {{ s.risk }}</span>
+            <span class="take-info">{{t('room.versions')}} {{ s.takeCount }} · {{ s.selectedTakeId ? t('workflow.shots.selected') : t('workflow.shots.notSelected') }}</span>
+            <span v-if="s.risk" :class="['risk-text', `risk-${RISK_BADGE[s.risk]}`]" :title="t('pages.shots.lastRisk')">{{ t('shot.preflight.riskLabel') }}{{ t('shot.preflight.risk.'+s.risk.toLowerCase()) }}</span>
             <span class="edit-link">{{ nextAction(s) }} <b>→</b></span>
           </div>
         </div>
       </router-link>
       </div>
-      <CopilotRail class="copilot-col" :shot-count="shots.length" />
+      <CopilotRail v-if="showCopilot" class="copilot-col" :shot-count="shots.length" />
     </div>
   </div>
 </template>
@@ -510,16 +521,15 @@ h1 { font-size: 28px; line-height: 1.15; margin: 0; font-weight: 700; letter-spa
 .batch-reason { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .batch-actions { justify-content: flex-end; flex-wrap: wrap; }
 .mode-field select { width: 220px; }
-.board-layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 20px; align-items: start; margin-top: 18px; }
-.board { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
-@media (max-width: 1280px) {
-  .board { grid-template-columns: minmax(0, 1fr); }
+.board-layout { display:grid; grid-template-columns:minmax(0,1fr); gap:18px; align-items:start; margin-top:18px; }
+.board-layout.expanded { grid-template-columns:minmax(0,1fr) 300px; }
+.board { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,334px),1fr));gap:16px; }
+.copilot-col { position:sticky;top:14px; }
+.copilot-toggle[aria-pressed=true] { color:var(--accent-text);background:var(--accent-soft);border-color:var(--accent); }
+@media(max-width:990px){
+  .board-layout.expanded { grid-template-columns:minmax(0,1fr); }
+  .copilot-col {position:static;grid-row:1}
 }
-@media (max-width: 1080px) {
-  .board-layout { grid-template-columns: minmax(0, 1fr); }
-  .copilot-col { position: static; }
-}
-.copilot-col { position: sticky; top: 14px; }
 .empty-panel { display: grid; }
 .empty-ai { margin: 0 22px 22px; padding: 14px 16px; display: grid; gap: 8px; border: 1px dashed var(--accent-line); border-radius: 10px; background: var(--accent-soft); }
 .empty-ai-head { font-size: 12.5px; font-weight: 650; color: var(--accent-text); }
@@ -528,7 +538,7 @@ h1 { font-size: 28px; line-height: 1.15; margin: 0; font-weight: 700; letter-spa
 .shot-delete { margin-left: 2px; padding: 3px 6px; font-size: 12px; letter-spacing: 1px; flex: none; }
 .card { display: block; text-decoration: none; color: inherit; position: relative; overflow: hidden; box-shadow: var(--shadow-1); transition: border-color 0.14s ease, box-shadow 0.14s ease; }
 .card:hover { border-color: var(--line-3); box-shadow: var(--shadow-2); text-decoration: none; }
-.cover { position: relative; aspect-ratio: 16 / 9; min-height: 200px; background: var(--bg-subtle); border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.cover { position: relative; aspect-ratio: 16 / 9; background: var(--bg-subtle); border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: center; overflow: hidden; }
 .cover.no-cover .cover-idx { color: var(--text-3); }
 .cover img { width: 100%; height: 100%; object-fit: cover; }
 .cover-preview { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
@@ -563,4 +573,31 @@ h1 { font-size: 28px; line-height: 1.15; margin: 0; font-weight: 700; letter-spa
 .risk-bad { color: var(--bad); }
 .edit-link { margin-left: auto; font-size: 12.5px; color: var(--accent-text); font-weight: 600; white-space: nowrap; }
 .edit-link b { margin-left: 4px; font-size: 14px; }
+.page-head,.head-side,.head-side .row,.toolbar,.shot-summary,.create-panel .row{flex-wrap:wrap}
+.page-head{align-items:center;gap:12px;padding-bottom:16px;border-bottom:1px solid var(--line);margin-bottom:0}
+.page-head>div:first-child,.head-side{display:flex;align-items:center;flex-direction:row;gap:16px}
+.page-head>div:first-child{min-width:0}
+.page-head .muted{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+h1{font-size:20px;flex:none}
+.toolbar-search{min-width:0;max-width:540px}
+.toolbar button,.search,.status-filter{border-radius:8px}
+.copilot-toggle{margin-left:auto}
+.batch-trigger{margin-left:0}
+.card{border-radius:10px;box-shadow:none;content-visibility:auto;contain-intrinsic-size:auto 345px}
+.card:hover{border-color:var(--accent)}
+.shot-delete{display:grid;place-items:center;color:var(--text-3);margin-left:0}
+.card-body{gap:8px;padding:13px}
+.shot-number,.card-title{font-size:14px}
+.shot-number{color:var(--text-2);font-weight:500}
+.shot-meta{overflow:hidden;height:18px}
+.card-foot{flex-wrap:wrap;gap:6px}
+@media(max-width:760px){
+  .toolbar-search{flex-basis:100%;max-width:none}
+  .page-head,.toolbar,.head-side,.head-side .row{gap:6px}
+  .shot-summary{display:none}
+  .status-filter{width:106px}
+  .toolbar-result{display:none}
+  .page .toolbar button,.head-side button{font-size:12px;padding:6px}
+  .shot-board .row .field{min-width:0;max-width:100%}
+}
 </style>

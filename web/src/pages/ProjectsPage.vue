@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ReelDemo from '../components/ReelDemo.vue';
 import { onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { useProjectStore } from '../stores/project';
@@ -22,8 +23,8 @@ const FORMATS = [
   { value: 'story', label: 'Series / Episodes', desc: () => t('workflow.projects.aCompleteStoryOrEpisode') },
 ];
 
+const reel = {id:'last-film-reel',title:()=>t('desk.demo'),desc:()=>t('desk.demoHint'),start:'/timeline?reel=1'};
 const DEMOS = [
-  { id: 'last-film-reel', title: () => t('workflow.projects.theLastFilmReel'), desc: () => t('workflow.projects.aCompleteLongVideoExampleWithStory'), start: '/studio' },
   { id: 'good-boy', title: () => 'Good Boy', desc: () => t('workflow.projects.a30SecondSitcomExampleWithA'), start: '/studio' },
 ];
 
@@ -112,12 +113,13 @@ onMounted(() => project.refreshProjects());
 </script>
 
 <template>
-  <div class="page">
+  <div class="page projects-page">
     <div class="spread"><h1>{{ t('workflow.projects.projects') }}</h1>
       <RouterLink to="/mv" class="button-link">{{ t('mv.fromSong') }} →</RouterLink>
     </div>
     <p class="muted">{{ t('workflow.projects.h3miseIsALocalDirectorWorkstationProjects') }}</p>
 
+    <ReelDemo v-if="!project.projects.length"/>
     <div class="grid create">
       <div class="panel">
         <div class="panel-title">{{ t('workflow.projects.newProject') }}</div>
@@ -160,6 +162,7 @@ onMounted(() => project.refreshProjects());
           <p v-if="error" class="badge bad">{{ error }}</p>
           <button class="primary" :disabled="creating" @click="createProject">{{ creating ? t('workflow.projects.creating') : t('workflow.projects.createProject') }}</button>
           <div class="demo-entry">
+            <button v-if="project.projects.length" :disabled="!!installingDemo" @click="installDemo(reel)">{{t('desk.demo')}} · {{t('desk.openDemo')}} →</button>
             <div>
               <strong>{{ t('workflow.projects.firstTimeHere') }}</strong>
               <div class="muted">{{ t('workflow.projects.installACompleteExampleYouCanFreely') }}</div>
@@ -186,7 +189,7 @@ onMounted(() => project.refreshProjects());
               <div class="project-progress" role="progressbar" :aria-valuenow="p.guide?.selectedTakeCount ?? 0" :aria-valuemax="p.guide?.shotCount ?? 0">
                 <span :style="{ width: `${p.guide?.shotCount ? (p.guide.selectedTakeCount / p.guide.shotCount) * 100 : 0}%` }" />
               </div>
-              <div class="muted">{{ p.guide?.selectedTakeCount ?? p.selectedTakeCount ?? 0 }} / {{ p.guide?.shotCount ?? p.shotCount ?? 0 }} Shots {{ t('workflow.projects.selected') }} · {{ new Date(p.updatedAt).toLocaleString() }}</div>
+              <div class="muted">{{ p.guide?.selectedTakeCount ?? p.selectedTakeCount ?? 0 }} / {{ p.guide?.shotCount ?? p.shotCount ?? 0 }} {{ t('nav.shots') }} · {{ t('workflow.projects.selected') }} · {{ new Date(p.updatedAt).toLocaleString() }}</div>
               <div v-if="p.guide" class="resume-copy">
                 <span class="resume-label">{{ p.guide.attention.kind === 'complete' ? t('workflow.projects.projectStatus') : t('workflow.projects.nextAction') }}</span>
                 <span>{{ localizeAttention(p.guide.attention.title) }}</span>
@@ -203,6 +206,8 @@ onMounted(() => project.refreshProjects());
 </template>
 
 <style scoped>
+.projects-page>.reel { margin:20px 0; }
+@media(max-width:800px){.projects-page .grid.create{grid-template-columns:minmax(0,1fr)}.projects-page>.spread{flex-wrap:wrap}}
 .page { padding: 28px 32px; max-width: 1100px; margin: 0 auto; }
 h1 { font-size: 28px; line-height: 1.15; margin: 0; font-weight: 700; letter-spacing: -0.03em; margin-bottom: 4px; }
 .grid.create { grid-template-columns: 1fr 1.3fr; align-items: start; margin-top: 20px; }
@@ -241,4 +246,10 @@ h1 { font-size: 28px; line-height: 1.15; margin: 0; font-weight: 700; letter-spa
 .project-progress span { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width 0.2s ease; }
 .resume-copy { display: flex; gap: 7px; align-items: center; margin-top: 5px; color: var(--text-2); font-size: 12px; }
 .resume-label { color: var(--accent-text); font-weight: 700; }
+@media(max-width:800px){
+  .proj-row {flex-wrap:wrap}
+  .proj-row .grow{flex-basis:100%;overflow-wrap:anywhere}
+  .projects-page .field,.projects-page .panel {min-width:0}
+  .demo-option {flex-wrap:wrap}
+}
 </style>

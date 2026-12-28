@@ -272,9 +272,16 @@ watch(
   { deep: true, flush: 'post' },
 );
 
+let lastFocus = -1;
 async function applyFocus(request: StudioFocusRequest | null): Promise<void> {
-  if (!request) return;
+  if (!request || request.nonce === lastFocus) return;
+  lastFocus = request.nonce;
+  // Selection mounts the inspector and resizes Vue Flow. Wait until its
+  // ResizeObserver has seen that layout before centring a deep link.
   await nextTick();
+  await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+  if (disposed || store.focusRequest?.nonce !== request.nonce) return;
+  initialViewApplied = true;
   await withAllNodes(async () => {
     if (request.kind === 'node') {
       if (!store.flowNodes.some((item) => item.id === request.value)) return;
@@ -348,6 +355,7 @@ useStudioShortcuts({
 function onNodeClick(event: NodeMouseEvent): void {
   const additive = event.event instanceof MouseEvent && (event.event.metaKey || event.event.ctrlKey);
   store.select(event.node.id, additive);
+  if (!additive && matchMedia('(max-width:900px)').matches) ui.inspectorOpen = true;
   runPlan.closeMenu();
 }
 
@@ -500,6 +508,15 @@ async function applyInitialView(): Promise<void> {
       return;
     }
   }
+  // A fresh board opens on a readable strip. Persisted views and deep links win.
+  const visible = store.flowNodes.filter(item => !item.hidden);
+  const shots = visible.filter(item => item.type === 'shot').slice(0, (canvasRoot.value?.clientWidth ?? 0) < 900 ? 1 : 2);
+  if (shots.length) {
+    const ids = new Set(shots.map(item => item.data.node.domainId));
+    const takes = visible.filter(item => (item.data.node.kind === 'takes' || item.data.node.kind === 'take') && ids.has(item.data.node.data.shotId));
+    await fitView({ nodes: [...shots, ...takes].map(n => n.id), padding: 0.15, minZoom: 0.68, maxZoom: 0.94, duration: 0 });
+    return;
+  }
   if (core.length > 0) {
     await fitView({ nodes: core, padding: 0.12, minZoom: 0.55, maxZoom: 0.8, duration: 0 });
   } else {
@@ -508,7 +525,8 @@ async function applyInitialView(): Promise<void> {
 }
 
 const canvasRoot = ref<HTMLElement | null>(null);
-const showMinimap = computed(() => store.flowNodes.length <= 80);
+const showMinimap = computed(() => store.flowNodes.length <= 80 &&
+  canvasSize.value.width >= (store.selection.length ? 1100 : 660));
 let handleFrame: number | null = null;
 let disposed = false;
 const measuredHandles = new Set<string>();

@@ -13,21 +13,15 @@
   <a href="README.md">中文</a> · <strong>English</strong> · <a href="README.ja.md">日本語</a>
 </p>
 
-# H3Mise — A Local-First AI Video Project Workspace
+# H3Mise — Edit AI video one shot at a time
 
-> **mise** comes from the film term *mise-en-scène* (staging).
->
-> **Generation tools produce frames; H3Mise makes sure those frames belong to the same film.**
+Audition a different take across both cuts, review continuity with an AI script supervisor, or design a full music video around a song. Your project, media and version history stay on your computer.
 
-H3Mise is a **local-first, Shot-first, AI-optional** AI video project workspace built for both human directors and AI Agents. It does not compete with video models on image quality, nor replace professional NLEs. Instead, it owns the canonical local layer — story, audio lines, assets, Shots, immutable Takes, selections, continuity, persistent render jobs, and timeline — so you can swap models or Providers, or hand off between humans and coding agents without losing state.
+[Start from source](START_HERE.md) · [Build a desktop preview](docs/desktop-preview.md) · [Connect an agent](docs/agent-mcp.md)
 
-```text
-Story / Audio Line → Narrative skeleton / StoryBeat → (optional Storyboard) → Shot design → Render job → Take history
-                                                                                   ↓
-                                                                       Selected → Continuity → Timeline export
-```
+![The live H3Mise editor with two versions of shot 3](docs/screenshots/reel-editor.png)
 
-![Good Boy director desk](docs/screenshots/director-desk.png)
+**Try a cut in one minute.** Choose **Try the editor** on the welcome page. H3Mise opens an editable copy of *The Last Film Reel* at shot 3. Pick Take 10, choose **Compare A/B**, prepare preview B and play across cuts. Apply or undo the swap. Explore eight shots and fourteen takes without an API key.
 
 ## Showcase
 

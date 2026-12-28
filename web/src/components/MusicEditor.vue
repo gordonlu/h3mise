@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRaw, watch } from 'vue';
+import DeskIcon from './timeline/DeskIcon.vue';
 import MvChecks from './MvChecks.vue';
-import { estimateMvEnds, mvReview, mvActors, mvCoverage, mvTimingPlan, mvFrameAt, mvPortrait, phraseEnd, type MvFinding, type MediaAsset, mvDirection, mvRestructure, type MvOperation, type MvRole, type MvScript, type MvCut, mvAt, mvEnd, mvSnap, type MvDraft } from '@h3mise/shared';
+import { mvSections, estimateMvEnds, mvReview, mvActors, mvCoverage, mvTimingPlan, mvFrameAt, mvPortrait, phraseEnd, type MvFinding, type MediaAsset, mvDirection, mvRestructure, type MvOperation, type MvRole, type MvScript, type MvCut, mvAt, mvEnd, mvSnap, type MvDraft } from '@h3mise/shared';
 import { get, post, mediaUrl, mediaThumbUrl, patch } from '../api/client';
-import { t } from '../stores/locale';
+import { locale, t } from '../stores/locale';
 import { useAiStore } from '../stores/ai';
 import { confirmDialog } from '../stores/confirm';
 
@@ -15,6 +16,13 @@ const audio=ref<HTMLAudioElement>(), time=ref(0), playing=ref(false);
 const tab=ref<'shots'|'sync'|'script'|'checks'>('shots'), selected=ref(0), page=ref(0);
 const busy=ref(''), dirty=ref(false), error=ref(''), progress=ref(0), stop=ref(false);
 let disposed=false;
+const listRoot=ref<HTMLElement>();
+let resize:ResizeObserver|undefined;
+onMounted(()=>{
+  resize=new ResizeObserver(()=>{if(tab.value==='shots') choose(selected.value,false);});
+  if(listRoot.value)resize.observe(listRoot.value);
+});
+onBeforeUnmount(()=>resize?.disconnect());
 onBeforeUnmount(()=>{disposed=true;cancelAnimationFrame(ticker);});
 onMounted(()=>{if(props.focusIssue){
     locate(props.focusIssue);
@@ -28,6 +36,18 @@ const length=computed(()=>lyric.value?draft.value.lines.length:draft.value.cuts.
 const current=computed(()=>mvFrameAt(draft.value.cuts,time.value));
 const cut=computed(()=>draft.value.cuts[selected.value]!);
 const end=computed(()=>mvEnd(draft.value,selected.value));
+const sections=computed(()=>mvSections(draft.value));
+const currentSection=computed(()=>sections.value.find(run=>current.value>=run.from && current.value<=run.to)?.from);
+const band=ref<HTMLElement>();
+watch(currentSection,async()=>{
+  await nextTick();
+  const strip=band.value, item=strip?.querySelector<HTMLElement>('[aria-current=true]');
+  if(strip && item && (item.offsetLeft<strip.scrollLeft || item.offsetLeft+item.offsetWidth>strip.scrollLeft+strip.clientWidth)){
+    strip.scrollLeft=item.offsetLeft;
+  }
+});
+const phrases=computed(()=>draft.value.lines.flatMap((l,index)=>l.at>=cut.value.start && l.at<end.value?
+  [{...l,until:phraseEnd(draft.value.lines,index,draft.value.duration)}]:[]));
 const rowLines=computed(()=>draft.value.lines.slice(first.value,first.value+size));
 const directed=computed(()=>draft.value.cuts.filter(c=>c.directed).length);
 const canWrite=computed(()=>ai.configured||ai.agentAttached);
@@ -35,7 +55,15 @@ const images=computed(()=>[...new Set([...draft.value.config.pictures,...(draft.
 const rows=computed(()=>draft.value.cuts.slice(first.value,first.value+size).map((c,k)=>{
   const i=first.value+k;
   const word=draft.value.lines.find(l=>l.at>=c.start && l.at<mvEnd(draft.value,i));
-  return {i,c,word:word?.text};
+  const stop=mvEnd(draft.value,i);
+  const image=c.image || mvPortrait(draft.value,c.role==='sing'?0:c.actor??0);
+  const {waveform,duration}=draft.value;
+  const bars=image?'':Array.from({length:32},(_,x)=>{
+    const at=c.start+(stop-c.start)*x/32;
+    const h=Math.max(1,(waveform[Math.floor(at/duration*waveform.length)]??0)/16);
+    return 'M'+(x*2+1)+' '+(17-h)+'v'+(2*h);
+  }).join('');
+  return {i,c,word:word?.text,image,bars,duration:stop-c.start};
 }));
 const issues=computed(()=>mvReview(draft.value));
 const issueCount=computed(()=>issues.value.filter(x=>x.level!=='info').length);
@@ -48,7 +76,21 @@ const markers=computed(()=>draft.value.cuts.map((c,i)=>({x:c.start*900/draft.val
 const focus=ref<number>(),voice=ref(false),follow=ref(false),loop=ref(false),audition=ref<{start:number;end:number}>();
 const fit=ref<HTMLDetailsElement>();
 const chapterFrom=ref(1), chapterTo=ref(1),chapter=ref<MvCut['section']>('verse');
-const activeLine=computed(()=>draft.value.lines.findIndex((l,i)=>l.at<=time.value&&time.value<phraseEnd(draft.value.lines,i,draft.value.duration)));
+// Re-index only on timing edits. While typing, overlapping or unordered
+// lines still use the original first-match rule until corrected.
+const lineIndex=computed(()=>{
+  const d=draft.value;
+  const starts=d.lines.map(l=>({start:l.at}));
+  const ends=d.lines.map((_,i)=>phraseEnd(d.lines,i,d.duration));
+  const sorted=starts.every((l,i)=>!i || (starts[i-1]!.start<l.start && ends[i-1]!<=l.start));
+  return {starts,ends,sorted};
+});
+const activeLine=computed(()=>{
+  const {starts,ends,sorted}=lineIndex.value,s=time.value;
+  if(!sorted)return starts.findIndex((l,i)=>l.start<=s && s<ends[i]!);
+  const i=mvAt(starts,s);
+  return starts[i] && starts[i].start<=s && s<ends[i]! ? i : -1;
+});
 // A cut can start one frame before the incoming syllable. While parked
 // there show the incoming cue, keeping playback on actual audio time.
 const displayLine=computed(()=>{
@@ -113,7 +155,7 @@ function choose(i:number,move=true) {
   if(tab.value==='shots')page.value=Math.floor(i/size);
   if(move)seek(draft.value.cuts[i]!.start);
   if(tab.value==='shots')void nextTick(()=>{
-    const item=document.querySelector<HTMLElement>('.cut-room .item[aria-current=true]');
+    const item=listRoot.value?.querySelector<HTMLElement>('.item[aria-current=true]');
     const list=item?.parentElement;
     if(item&&list){
       const a=item.getBoundingClientRect(),b=list.getBoundingClientRect();
@@ -289,13 +331,22 @@ async function discard(back:boolean) {
 </script>
 
 <template>
-  <div class="cut-room">
+  <div ref="listRoot" class="cut-room">
+    <fieldset class="foot" :disabled="!!busy">
+      <button class="back" @click="discard(true)"><DeskIcon name="back"/>{{t('mv.source')}}</button>
+      <strong>{{draft.config.title}}</strong>
+      <span>MV · {{t('mv.review')}}</span>
+      <button v-if="dirty" @click="discard(false)">{{t('mv.undo')}}</button>
+      <button class="save" :disabled="!dirty" @click="save()"><DeskIcon v-if="!dirty" name="check"/>{{t(dirty?'mv.save':'mv.saved')}}</button>
+      <button class="primary" data-testid="mv-next" @click="save(true)">{{t('mv.finish')}} <DeskIcon name="next"/></button>
+    </fieldset>
+    <p v-if="error" role="alert">{{error}}</p>
     <div class="transport">
     <div class="deck">
-      <button class="play" :aria-label="t(playing?'mv.pause':'mv.play')" @click="playing?audio?.pause():audio?.play()">
+      <button class="play" :aria-label="t(playing?'mv.pause':'mv.play')" @click="playing?audio?.pause():audio?.play().catch(showError)">
         <svg viewBox="0 0 24 24" fill="currentColor"><path :d="playing?'M6 5H10V19H6ZM14 5H18V19H14Z':'M7 4L20 12L7 20Z'"/></svg>
       </button>
-      <div class="track"><strong>{{draft.config.title}}</strong><small>{{draft.bpm?(draft.config.bpm?'':'≈ ')+draft.bpm+' BPM':t('mv.noTempo')}} · {{t('mv.count',{n:draft.cuts.length})}}</small></div>
+      <div class="track"><strong>{{voice?t('mv.solo'):t('mv.songMix')}}</strong><small>{{draft.bpm?(draft.config.bpm?'':'≈ ')+draft.bpm+' BPM':t('mv.noTempo')}} · {{t('mv.count',{n:draft.cuts.length})}}</small></div>
       <div class="wave">
         <svg viewBox="0 0 900 60" preserveAspectRatio="none" aria-hidden="true">
           <defs><clipPath id="passed"><rect :width="900*time/draft.duration" height="60"/></clipPath></defs>
@@ -311,6 +362,14 @@ async function discard(back:boolean) {
       <button class="clock" @click="switchTab('shots');choose(current,false)">{{clock(time)}}<small>/ {{clock(draft.duration)}}</small></button>
       <audio ref="audio" :src="mediaUrl(voice && draft.config.vocal?draft.config.vocal:draft.config.assetId)" preload="metadata"
         @play="onPlay" @pause="playing=false" @timeupdate="time=audio?.currentTime??0"/>
+    </div>
+    <div ref="band" v-memo="[sections,currentSection,locale]" class="song-map" role="group" :aria-label="t('room.map')">
+      <button v-for="run in sections" :key="run.from" :class="run.section"
+        :style="{flexGrow:Math.max(1,run.end-run.start)}" :aria-current="currentSection===run.from"
+        :aria-label="t('room.jump',{section:t('mv.'+run.section),n:run.from+1})"
+        @click="switchTab('shots');choose(run.from)">
+        {{t('mv.'+run.section)}} <small>{{clock(run.start).slice(0,5)}} – {{clock(run.end).slice(0,5)}}</small>
+      </button>
     </div>
     <div class="tools">
       <div class="buttons">
@@ -339,7 +398,7 @@ async function discard(back:boolean) {
       <button v-else-if="canWrite && tab==='shots'" class="ai" :disabled="dirty" @click="direct(false)">✦ {{t('mv.direct')}}</button>
       <RouterLink v-else-if="!canWrite" to="/settings#set-ai">{{t('mv.connect')}}</RouterLink>
     </nav>
-    <fieldset :disabled="!!busy" @input="mark()">
+    <fieldset class="content" :disabled="!!busy" @input="mark()">
       <section v-if="tab==='checks'" class="review">
         <button v-if="timing.length" class="jump" @click="fit?.scrollIntoView({block:'center'})">{{t('mv.fit')}} ↓</button>
         <MvChecks :draft="draft" @locate="locate" @listen="choose($event.index,false);listen($event.time!)"/>
@@ -402,12 +461,14 @@ async function discard(back:boolean) {
               </div>
             </template>
             <div v-else class="items">
-              <button v-for="{i,c,word} in rows" :key="i" class="item" :class="c.role" :aria-current="selected===i" @click="choose(i)">
+              <button v-for="{i,c,word,image,bars,duration} in rows" :key="i" class="item" :class="c.role" :aria-current="selected===i" @click="choose(i)">
                 <span class="num">{{String(i+1).padStart(2,'0')}}</span>
-                <img v-if="c.image" loading="lazy" :src="mediaThumbUrl(c.image,120)" alt=""/>
+                <img v-if="image" loading="lazy" :src="mediaThumbUrl(image,160)" alt=""/>
+                <svg v-else class="sample" viewBox="0 0 64 34" aria-hidden="true"><path :d="bars" stroke="currentColor" stroke-width="1.3"/></svg>
                 <span class="copy"><strong>{{pending(c)?t('mv.pending'):c.scene || word || c.direction}}</strong>
                   <small><em>{{t('mv.'+c.role)}}</em>{{clock(c.start)}} · {{t('mv.'+c.section)}}</small>
                 </span>
+                <small class="seconds">{{duration.toFixed(1)}}s</small>
                 <span v-if="timing.some(f=>f.index===i)" class="pulse" :title="t('mv.unsafeTiming')">!</span>
                 <span v-if="current===i && playing" class="pulse">▮▏▮</span>
               </button>
@@ -422,17 +483,17 @@ async function discard(back:boolean) {
               <button v-for="x in timing.filter(x=>x.index===selected)" :key="x.code+String(x.line)" @click="listen(x.time??cut.start)">▷ {{t('mv.'+x.code)}} {{x.seconds?.toFixed(2)}} s</button>
               <button @click="switchTab('checks')">{{t('mv.fit')}} →</button>
             </div>
-            <button v-for="(l,i) in draft.lines.filter(l=>l.at>=cut.start && l.at<end)" :key="i" class="phrase" @click="listen(l.at,phraseEnd(draft.lines,draft.lines.indexOf(l),draft.duration))">
-              <small>▷ {{clock(l.at)}} – {{l.end===undefined?'≈':''}}{{clock(phraseEnd(draft.lines,draft.lines.indexOf(l),draft.duration))}}</small>
+            <button v-for="(l,i) in phrases" :key="i" class="phrase" @click="listen(l.at,l.until)">
+              <small>▷ {{clock(l.at)}} – {{l.end===undefined?'≈':''}}{{clock(l.until)}}</small>
               {{l.text}}
             </button>
+            <p v-if="pending(cut)&&busy">{{t('mv.pending')}}</p>
+            <label v-else>{{t('mv.direction')}}<textarea :value="pending(cut)?'':cut.direction" :placeholder="t('mv.pending')" @input="cut.direction=($event.target as HTMLTextAreaElement).value;cut.directionSource='manual';if(draft.script)cut.directed=true" data-testid="mv-direction" rows="4" maxlength="1000"/></label>
             <div class="pair">
               <label>{{t('mv.role')}}<select :value="cut.role" @change="roleChange(($event.target as HTMLSelectElement).value as MvRole)">
                 <option v-for="v in ['story','sing','detail']" :key="v" :value="v">{{t('mv.'+v)}}</option></select></label>
               <label>{{t('mv.section')}}<select v-model="cut.section"><option v-for="v in ['intro','verse','chorus','bridge','outro']" :key="v" :value="v">{{t('mv.'+v)}}</option></select></label>
             </div>
-            <p v-if="pending(cut)&&busy">{{t('mv.pending')}}</p>
-            <label v-else>{{t('mv.direction')}}<textarea :value="pending(cut)?'':cut.direction" :placeholder="t('mv.pending')" @input="cut.direction=($event.target as HTMLTextAreaElement).value;cut.directionSource='manual';if(draft.script)cut.directed=true" data-testid="mv-direction" rows="3" maxlength="1000"/></label>
             <div v-if="draft.script" class="pair">
               <label>{{t('mv.cast')}}<select v-model="cut.actor" :disabled="cut.role==='sing'"><option v-for="(p,i) in draft.script.cast" :key="i" :value="i">{{p.name}}</option></select></label>
               <label>{{t('mv.camera')}}<input v-model="cut.camera" maxlength="180"/></label>
@@ -466,15 +527,6 @@ async function discard(back:boolean) {
           </aside>
         </div>
       </template>
-      <footer>
-        <p v-if="error" role="alert">{{error}}</p>
-        <div class="foot">
-          <button class="back" @click="discard(true)">← {{t('mv.source')}}</button>
-          <button v-if="dirty" @click="discard(false)">{{t('mv.undo')}}</button>
-          <button v-if="!busy" :disabled="!dirty" @click="save()">{{t(dirty?'mv.save':'mv.saved')}}</button>
-          <button class="primary" data-testid="mv-next" @click="save(true)">{{t('mv.finish')}} →</button>
-        </div>
-      </footer>
     </fieldset>
   </div>
 </template>
@@ -560,9 +612,12 @@ details button { margin:0 8px 5px 0; }
 .cast textarea:last-of-type { color:var(--text-2); }
 .cast textarea,.story textarea { field-sizing:content; height:auto; min-height:3.8em; max-height:20em; }
 .cast .bind-row input[type=file] { margin:0; }
-footer { position:sticky; bottom:0; padding:14px 0; background:var(--bg); z-index:1; }
-.foot { justify-content:flex-end; }
-.back { margin-right:auto; }
+.foot{min-height:58px;gap:14px;padding:8px 18px;border-bottom:1px solid var(--line);background:var(--paper);position:sticky;top:0;z-index:4}
+.foot button{flex:none;display:flex;align-items:center;gap:6px}
+.foot strong{font-size:16px;max-width:40%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.foot span{font-size:13px;color:var(--text-2)}
+.foot .save{margin-left:auto}
+.foot .save:disabled{background:none;border-color:transparent;opacity:1;color:var(--text-2)}
 [role=alert] { color:var(--accent-text); overflow-wrap:anywhere; padding:8px 0; }
 @container (max-width:690px) {
   .work,.script { grid-template-columns:minmax(0,1fr); }
@@ -582,7 +637,7 @@ footer { position:sticky; bottom:0; padding:14px 0; background:var(--bg); z-inde
   .foot button { padding:7px; }
   .track strong { font-size:14px; }
 }
-.transport { position:sticky; top:0; z-index:3; background:var(--bg); }
+.transport { background:var(--bg-2); min-width:0; }
 .tools,.buttons,.bind-row,.together,.stamp,.risk,.cast-clips { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
 .tools { background:var(--bg-2); padding:9px 13px; border:1px solid var(--line); border-radius:0 0 12px 12px; }
 .deck { border-radius:12px 12px 0 0; }
@@ -631,5 +686,60 @@ footer { position:sticky; bottom:0; padding:14px 0; background:var(--bg); z-inde
   .phrase { gap:4px; padding:6px 9px; }
   .tabs { flex-wrap:nowrap; overflow-x:auto; max-width:100%; }
   .tabs button { flex:none; }
+}
+.cut-room{background:var(--paper)}
+.deck{background:var(--paper);border-radius:0;padding:12px 20px;color:var(--text)}
+.deck .play{color:var(--text);background:transparent;border:1px solid var(--line-2)}
+.deck .play:hover{border-color:var(--accent);color:var(--accent-text)}
+.track strong{color:var(--text)}
+.deck small{color:var(--text-2)}
+.wave{background:#141518;border:1px solid #34353a;border-radius:7px}
+.clock{color:var(--accent-text)}
+.song-map{display:flex;position:relative;gap:3px;padding:0 18px 6px;overflow-x:auto;scrollbar-width:thin}
+.song-map button{flex:1 0 0;min-width:102px;text-align:left;padding:5px 10px;color:var(--text);border:0;border-radius:5px;background:color-mix(in srgb,var(--mark) 18%,var(--bg-2));--mark:#4fa3a4;font-size:12px}
+.song-map button:is(.intro,.outro){--mark:#7a8bc4}
+.song-map button.chorus{--mark:#e38158}
+.song-map button.bridge{--mark:#af89db}
+.song-map button:is(:hover,[aria-current=true]){box-shadow:inset 0 0 0 1px var(--accent);background:var(--accent-soft);color:var(--accent-text)}
+.song-map small{display:block;margin-top:3px;font:11px var(--mono);white-space:nowrap}
+.tools{border:0;border-bottom:1px solid var(--line);border-radius:0;padding:6px 18px 10px}
+.now-line{color:var(--text);font-size:14px}
+nav{padding:4px 18px 0;margin:0;border-bottom:1px solid var(--line)}
+.tabs button{border-radius:0;border-bottom:2px solid transparent;padding:13px 14px;font-size:14px}
+.tabs [aria-pressed=true]{border-color:var(--accent);color:var(--accent-text);background:none}
+.tabs button:hover{color:var(--accent-text)}
+.work,.script{border:0;border-radius:0}
+.list{background:var(--paper)}
+.item img,.sample{width:74px;height:46px;flex:none;border-radius:5px}
+.sample{padding:6px;background:var(--bg-muted);color:#54a69d}
+.sing .sample{color:var(--accent-text)}
+.detail .sample{color:#a195ce}
+.seconds{font:12px var(--mono)}
+aside{gap:15px}
+aside header{padding-bottom:12px;border-bottom:1px solid var(--line)}
+aside .phrase{background:var(--accent-soft);color:var(--accent-text);border:0;border-left:3px solid var(--accent);border-radius:0 6px 6px 0}
+.review{padding:18px}
+.estimate,[role=alert]{padding:4px 18px;margin:0;max-height:85px;overflow:auto}
+@container(min-width:801px){
+  .cut-room{height:100%;display:flex;flex-direction:column}
+  .content{flex:1;min-height:320px;overflow:auto}
+  .work,.script{height:100%;grid-template-rows:minmax(0,1fr)}
+  .list,aside,.script .story,.cast{overflow:auto;scrollbar-width:thin}
+  .work:not(.lyrics) .list{display:flex;flex-direction:column}
+  .items{flex:1;max-height:none;scrollbar-width:thin}
+  .item{padding:13px 18px}
+}
+@container(max-width:800px){
+  .foot{padding:6px 10px;min-height:48px;gap:4px;flex-wrap:nowrap}
+  .foot span,.seconds,.foot button svg{display:none}
+  .foot strong{flex:0 1 auto;max-width:28%;min-width:0;font-size:13px}
+  .foot button{font-size:12px;padding:6px}
+  .tools,nav{padding:6px 10px}
+  .deck{padding:9px 12px;gap:8px;grid-template-columns:36px minmax(0,1fr) auto}
+  .song-map{padding:0 10px}
+  .tabs button{font-size:12px;padding:8px 7px}
+  .item img,.sample{width:42px;height:32px}
+  .items .item{flex-basis:min(88%,260px)}
+  .review{padding:10px}
 }
 </style>

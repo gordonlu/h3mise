@@ -127,7 +127,7 @@ function create() {
 
 <template>
   <div class="page mv-page">
-    <header class="bar">
+    <header v-if="isNew || step!==1" class="bar">
       <h1>{{ t('mv.title') }}</h1>
       <ol v-if="!isNew"><li v-for="(name,i) in steps" :key="name" :aria-current="step===i?'step':undefined">
         <b>{{ i<step?'✓':i+1 }}</b> {{ t('mv.'+name) }}
@@ -203,6 +203,13 @@ function create() {
 
 <style scoped>
 .mv-page { container-type:inline-size; }
+.mv-page:has(.cut-room){height:100%;display:flex;flex-direction:column}
+.mv-page:has(.cut-room)>fieldset{min-height:0;flex:1}
+.mv-page>.bar:first-child{border-bottom:1px solid var(--line);margin-bottom:24px}
+.mv-page .paper{border-radius:12px}
+.source .cover,.create .cover{background:repeating-linear-gradient(90deg,transparent 0 31px,#ffffff08 31px 32px),#151618;border:1px solid #36373a}
+.source .cover:hover{border-color:var(--accent)}
+@container(max-width:800px){.mv-page:has(.cut-room)>fieldset{min-height:auto}}
 fieldset { border:0; padding:0; margin:0; min-width:0; }
 h1,h2,h3,p { margin:0; overflow-wrap:anywhere; }
 h1 { font-size:24px; }

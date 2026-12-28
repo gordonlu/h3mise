@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ReelDemo from '../components/ReelDemo.vue';
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { storeToRefs } from 'pinia';
@@ -62,7 +63,6 @@ async function switchProject(event: Event): Promise<void> {
     toasts.push({ kind: 'err', text: t('shell.switchProjectFailed', { msg: e instanceof Error ? e.message : String(e) }) });
   }
 }
-const narrow = ref(false);
 const noProject = ref(false);
 const installingDemo = ref(false);
 const episodes = ref<StoryEpisodeList | null>(null);
@@ -84,6 +84,8 @@ const gridColumns = computed(() =>
   `${showLeft.value ? '220px ' : ''}minmax(0, 1fr)${showInspector.value ? ` ${ui.inspectorWidth}px` : ''}`,
 );
 
+const focusedLane=ref<CanvasLane>();
+watch(() => store.selectedNode, node => { if(node) focusedLane.value=node.lane; });
 const laneSummary = computed(() => {
   const nodes = graph.value?.nodes ?? [];
   const counts = new Map<CanvasLane, number>();
@@ -146,10 +148,6 @@ async function startFromShot(): Promise<void> {
   store.select(`shot:${shot.id}`);
 }
 
-function checkWidth(): void {
-  narrow.value = window.innerWidth < 1280;
-}
-
 async function loadEpisodes(): Promise<void> {
   const seq = ++episodeSeq;
   try {
@@ -202,8 +200,6 @@ async function installGoodBoy(): Promise<void> {
 }
 
 onMounted(async () => {
-  checkWidth();
-  window.addEventListener('resize', checkWidth);
   store.reset();
   await project.bootstrap();
   if (!project.current) {
@@ -215,7 +211,6 @@ onMounted(async () => {
   applyDeepLink();
 });
 onUnmounted(() => {
-  window.removeEventListener('resize', checkWidth);
   stopInspectorResize();
 });
 
@@ -282,12 +277,10 @@ watch(() => route.query, () => applyDeepLink(), { deep: true });
         </div>
         <span class="hf-divider" aria-hidden="true" />
         <button class="primary sm hf-auto-cta" :disabled="loading || !!error" @click="openAutoProduce">
-          ⚡ {{ t('studio.auto.open') }}
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M3 1 15 8 3 15Z"/></svg> {{ t('studio.auto.open') }}
         </button>
       </template>
     </header>
-
-    <div v-if="narrow" class="hf-narrow">{{ t('studio.tooNarrow') }}</div>
 
     <div class="hf-body-row" :class="{ 'is-resizing': resizingInspector }" :style="{ gridTemplateColumns: gridColumns }">
       <LeftDock v-if="showLeft" />
@@ -299,18 +292,18 @@ watch(() => route.query, () => applyDeepLink(), { deep: true });
             :key="item.lane"
             type="button"
             class="hf-lane-pill"
-            @click="store.focusLane(item.lane)"
+            :aria-pressed="focusedLane===item.lane"
+            @click="focusedLane=item.lane; store.focusLane(item.lane)"
           >
             <span>{{ t(`studio.lane.${item.lane}`) }}</span>
             <b class="num">{{ item.count }}</b>
           </button>
         </nav>
         <div v-if="noProject" class="hf-overlay">
-          <div class="hf-overlay-card hf-cold-start">
-            <p class="hf-template-title">{{ t('studio.noProject.title') }}</p>
-            <p class="hf-muted">{{ t('studio.noProject.hint') }}</p>
+          <div class="hf-cold-start">
+            <ReelDemo/>
             <div class="hf-project-actions">
-              <button class="primary" :disabled="installingDemo" @click="installGoodBoy">
+              <button class="hf-ghost" :disabled="installingDemo" @click="installGoodBoy">
                 {{ installingDemo ? t('studio.noProject.installing') : t('studio.noProject.installDemo') }}
               </button>
               <RouterLink to="/mv" class="hf-ghost">{{ t('mv.fromSong') }}</RouterLink>

@@ -701,6 +701,7 @@ export function buildCanvasGraph(p: ProjectContext, options: BuildGraphOptions =
       dependencyReady: readiness.ready,
       castChips,
       missingRequired,
+      purpose: shot.purpose.slice(0, 200),
       coverPath: coverRow?.poster_path ?? null,
       previewTakeId: coverRow?.id ?? null,
       hasPlan: planShots.has(shot.id),

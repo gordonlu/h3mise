@@ -1,4 +1,4 @@
-// Theme store — light (default) / dark, persisted in localStorage.
+// Theme store — light / dark (default), persisted in localStorage.
 
 import { defineStore } from 'pinia';
 import { ref } from 'vue';
@@ -12,7 +12,7 @@ function initial(): 'light' | 'dark' {
   } catch {
     /* ignore */
   }
-  return 'light';
+  return 'dark';
 }
 
 export const useThemeStore = defineStore('theme', () => {

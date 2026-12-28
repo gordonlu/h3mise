@@ -39,10 +39,11 @@ const status = computed(() =>
 </template>
 
 <style scoped>
-.hf-take-row { display: flex; gap: 4px; align-items: center; }
-.hf-take { width: 52px; height: 38px; border-radius: 5px; overflow: hidden; background: var(--bg-muted); border: 2px solid transparent; position: relative; }
+.hf-take-row { display: flex; gap: 5px; align-items: center; flex-wrap:wrap; }
+.hf-take:only-child { width:100%; height:112px }
+.hf-take { width: calc(50% - 3px); height: 66px; border-radius: 5px; overflow: hidden; background: var(--bg-muted); border: 2px solid transparent; position: relative; }
 .hf-take .hf-hover { height: 100%; }
-.hf-take-media { width: 100%; height: 100%; object-fit: cover; display: block; }
+:deep(.hf-take-media) { width: 100%; height: 100%; object-fit: cover; display: block; }
 .hf-take.t-selected { border-color: var(--ok); }
 .hf-take.t-rejected { opacity: 0.45; }
 .hf-take-more { font-size: 11px; color: var(--text-3); }

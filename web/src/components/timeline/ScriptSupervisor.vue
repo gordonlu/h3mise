@@ -154,7 +154,7 @@ onBeforeUnmount(() => { disposed = stop.value = true; });
           @click="work(async () => { await scan(); await reload() })">{{ tr('scan') }}</button>
         <button v-if="canAI" class="sm" data-testid="analyze-page" :disabled="!!busy || dirty || !batch.length" @click="analyze(batch)">{{ tr('batch') }} · {{ batch.length }}</button>
         <button class="sm ghost" :disabled="!!busy || dirty" @click="work(() => reload())">{{ tr('refresh') }}</button>
-        <button class="sm ghost" :disabled="dirty" @click="emit('close')">{{ tr('close') }}</button>
+        <button class="sm ghost" data-testid="supervisor-close" :disabled="dirty" @click="emit('close')">{{ tr('close') }}</button>
       </div>
     </header>
     <div v-if="error || busy || message" class="notice spread" role="status">

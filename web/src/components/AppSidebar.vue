@@ -71,6 +71,10 @@ interface NavItem {
   beta?: boolean;
 }
 
+function shortLabel(item:NavItem) {
+  const names:Record<string,string>={studio:'room.studio',music:'room.mv',story:'nav.story',shots:'room.shots',timeline:'desk.edit',assets:'nav.assets',settings:'nav.settings'};
+  return names[item.icon]?t(names[item.icon]!):item.label;
+}
 function isActive(to: string): boolean {
   if (to === '/shots') return route.path === '/shots' || route.path.startsWith('/shots/');
   if (to === '/assets?tab=media') return (route.path === '/assets' && route.query.tab === 'media') || route.path.endsWith('/breakdown');
@@ -163,7 +167,7 @@ async function pickProject(id: string): Promise<void> {
 </script>
 
 <template>
-  <aside ref="root" class="side" :class="{ collapsed: props.collapsed }" :aria-label="t('nav.workspaceAria')">
+  <aside ref="root" class="side" :class="{ collapsed: props.collapsed, workstation: route.path.startsWith('/shots')||route.path.startsWith('/studio')||route.path==='/timeline'||route.path==='/mv' }" :aria-label="t('nav.workspaceAria')">
     <router-link to="/projects" class="side-brand" :title="t('shell.projectList')" :aria-label="t('shell.projectList')">
       <img src="/h3mise-logo.png" alt="H3Mise" />
       <span v-if="props.collapsed" class="side-brand-mark" aria-hidden="true">H3</span>
@@ -210,6 +214,7 @@ async function pickProject(id: string): Promise<void> {
       >
         <svg class="side-icon" viewBox="0 0 24 24" aria-hidden="true"><path v-for="d in ICONS[item.icon]" :key="d" :d="d" /></svg>
         <span class="side-label">{{ item.label }}</span>
+        <span v-if="props.collapsed" class="rail-caption">{{ shortLabel(item) }}</span>
         <span v-if="item.beta" class="side-beta" :title="t('studio.betaHint')">{{ t('studio.betaShort') }}</span>
         <span v-if="item.warn" class="side-warn" :title="t('shell.ffmpegUnavailable')" />
         <span v-else-if="item.attention" class="side-dot" />
@@ -466,4 +471,13 @@ async function pickProject(id: string): Promise<void> {
   color: var(--text-2); font-size: 12px;
 }
 .side-toggle:hover { background: var(--bg-subtle); border-color: var(--line-2); color: var(--text); }
+.rail-caption{display:none}
+.side.collapsed .side-brand-mark{font:850 23px/1 var(--sans);letter-spacing:-1.5px;color:var(--accent);background:none}
+.side.collapsed.workstation .side-section{border:0;padding:0;margin:0}
+.side.collapsed.workstation .side-item.active{background:var(--accent-soft);color:var(--accent-text)}
+.side.collapsed.workstation .side-item{flex-direction:column;min-height:43px;gap:5px}
+.side.collapsed.workstation .side-item .side-icon{width:20px;height:20px}
+@media(min-height:740px) and (min-width:860px){
+.side.collapsed.workstation .rail-caption{display:block;font-size:10.5px;line-height:1.2;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+}
 </style>

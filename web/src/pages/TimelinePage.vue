@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, nextTick, defineAsyncComponent, onMounted, onUnmounted, ref, watch } from 'vue';
 import { get, post, patch, del, takeVideoUrl, fileUrl, subscribeEvents } from '../api/client';
 import { useToastStore } from '../stores/toast';
 import { t } from '../stores/locale';
@@ -7,6 +7,7 @@ import { effectiveTransitions, timelineDurationSeconds, timelineClipDuration } f
 import type { EffectiveTimelineTransition, FilmCheckResult, TimelineClip, TimelineLookId } from '@h3mise/shared';
 import type { TimelineReview } from '@h3mise/shared';
 import { useRoute } from 'vue-router';
+import EditDesk from '../components/timeline/EditDesk.vue';
 import CutReview from '../components/timeline/CutReview.vue';
 import VideoPlayer from '../components/VideoPlayer.vue';
 import { expandedWorkspace } from '../stores/workspace';
@@ -66,6 +67,27 @@ const review = ref<TimelineReview>();
 const cctvByShot = computed(() => new Map(review.value?.shots.filter(s => s.cctvLabel !== null).map(s => [s.id, s.cctvLabel])));
 const mode = ref<'film' | 'cut' | 'supervisor' | null>(null);
 const returnJoin = ref<string>();
+const detailed=ref(false);
+const alternate=ref<string>();
+const opening=ref(0);
+const inDesk=computed(()=>!mode.value && !detailed.value && !!activeClip.value && !!review.value);
+function compareVersion(id?:string){
+  openReview(activeClipId.value!);
+  alternate.value=id;
+}
+async function showDetails(section:'trim'|'audio'|'tools'|'export'|'check'){
+  detailed.value=true;
+  if(section==='audio')audioOpen.value=true;
+  await nextTick();
+  const selector={trim:'.trim-panel',audio:'.fold',tools:'.timeline-rail',export:'.export-panel',check:'.film-check'}[section];
+  document.querySelector('.timeline-page '+selector)?.scrollIntoView({block:'start'});
+}
+function backToDesk(){
+  if(!activeClip.value)activeClipId.value=clips.value[0]?.id??null;
+  detailed.value=false;
+  mode.value=null;
+  void nextTick(()=>document.querySelector('.timeline-page')?.scrollIntoView({block:'start'}));
+}
 const playJoin = ref(false);
 function supervise() {
   trimPlayer.value?.pause();
@@ -91,6 +113,7 @@ const seekAt = ref<number>();
 function openReview(id?: string, seconds?: number) {
   returnJoin.value = undefined;
   playJoin.value = false;
+  alternate.value=undefined;
   seekAt.value = seconds;
   trimPlayer.value?.pause();
   if (id) activeClipId.value = id;
@@ -165,11 +188,13 @@ async function load() {
   ]);
   if (seq !== loadSeq) return;
   if (review.value?.revision !== tl.revision) {
+    opening.value=0;
     mode.value = null;
     lookPreview.value = null;
   }
   review.value = tl;
   clips.value = tl.clips;
+  if(activeClipId.value && !tl.clips.some(c=>c.id===activeClipId.value))activeClipId.value=tl.clips[0]?.id??null;
   shotsWithTakes.value = tl.shots.flatMap(s => {
     const sel = s.takes.find(take => take.status === 'selected');
     return sel ? [{ shotId: s.id, shotTitle: s.title, takeId: sel.id, duration: sel.duration, poster: sel.posterPath }] : [];
@@ -267,9 +292,13 @@ async function onDropClip(e: DragEvent, target: TimelineClip) {
   dropTargetId.value = null;
   dragId.value = null;
   if (!from || from === target.id) return;
+  return reorder(from, target.id);
+}
+async function reorder(from:string,targetId:string){
   const ids = clips.value.map((c) => c.id);
   const fromIdx = ids.indexOf(from);
-  const toIdx = ids.indexOf(target.id);
+  const toIdx = ids.indexOf(targetId);
+  if(fromIdx<0 || toIdx<0 || fromIdx===toIdx)return;
   ids.splice(fromIdx, 1);
   ids.splice(toIdx, 0, from);
   await post('/api/timeline/clips/reorder', { ids });
@@ -339,7 +368,9 @@ onMounted(async () => {
   // Make the editing controls discoverable on first visit. Previously they
   // only appeared after clicking an unlabeled thumbnail in the filmstrip.
   const requested = clips.value.find(c => c.id === route.query.cut);
-  activeClipId.value = requested?.id ?? clips.value[0]?.id ?? null;
+  const sample=route.query.reel==='1'?clips.value[2]:undefined;
+  activeClipId.value = requested?.id ?? sample?.id ?? clips.value[0]?.id ?? null;
+  if(sample && !requested)opening.value=Math.min(6.8,clipDuration(sample)*.66);
   if (requested) openReview(requested.id);
   off = subscribeEvents((e) => {
     if (e.type === 'take.selected' || e.type === 'take.created' || e.type === 'project.updated') {
@@ -356,15 +387,28 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="page timeline-page">
-    <div class="spread">
+  <div v-if="inDesk && review" class="timeline-page desk-wrap">
+    <EditDesk :key="review.revision" :edit="review" :index="activeClipIndex" :total="totalSeconds" :opening="opening"
+      :exporting="exportJob?.status==='running'" :progress="exportJob?.progress" :exported="!!playUrl"
+      :blocked="filmCheck?.canExport===false" :issues="(filmCheck?.errors.length??0)+(filmCheck?.warnings.length??0)"
+      @focus="activeClipId=$event;opening=0" @details="showDetails" @supervise="supervise" @compare="compareVersion"
+      @film="openReview(undefined,$event)" @export="exportTimeline" @move="reorder"/>
+    <div v-if="undoId" class="floating-undo" role="status">
+      <span>{{t('cut.done')}}</span>
+      <button data-testid="cut-undo" :disabled="undoing" @click="undoSwap">{{t('cut.undo')}}</button>
+      <button :aria-label="t('common.close')" @click="undoId=''">×</button>
+    </div>
+  </div>
+  <div v-else class="page timeline-page" :class="{screening:mode}">
+    <div v-if="!mode" class="spread">
+      <button v-if="clips.length && !mode" @click="backToDesk">‹ {{t('desk.back')}}</button>
       <h1>{{ t('pages.timeline.title') }} <span class="muted">{{ t('pages.timeline.clipsCount', { n: clips.length, s: totalSeconds.toFixed(1) }) }}</span></h1>
       <button class="primary" :disabled="!clips.length || filmCheck?.canExport === false || exportJob?.status === 'running'" @click="exportTimeline">
         {{ exportJob?.status === 'running' ? t('pages.timeline.exporting') : t('pages.timeline.export') }}
       </button>
     </div>
 
-    <div v-if="filmCheck && (filmCheck.errors.length || filmCheck.warnings.length)" class="panel film-check" :class="{ blocked: !filmCheck.canExport }">
+    <div v-if="!mode && filmCheck && (filmCheck.errors.length || filmCheck.warnings.length)" class="panel film-check" :class="{ blocked: !filmCheck.canExport }">
       <div class="panel-title">{{ t('workflow.timeline.finalCheck') }} · {{ filmCheck.canExport ? t('workflow.timeline.readyToExport') : t('workflow.timeline.valueIssuesNeedAttention', { v0: filmCheck.errors.length }) }}</div>
       <p v-for="issue in [...filmCheck.errors, ...filmCheck.warnings]" :key="issue.code + issue.message">{{ issue.severity === 'error' ? t('workflow.timeline.blocker') : t('workflow.timeline.notice') }}：{{ issue.message }}</p>
     </div>
@@ -381,10 +425,10 @@ onUnmounted(() => {
       <button class="sm" data-testid="cut-undo" :disabled="undoing" @click="undoSwap">{{ t('cut.undo') }}</button>
     </div>
 
-    <div class="timeline-grid" :class="{ supervising: mode === 'supervisor' }">
+    <div class="timeline-grid" :class="{ supervising: !!mode }">
       <div class="timeline-main">
     <!-- visual strip -->
-    <div class="panel strip-panel filmstrip">
+    <div v-if="!mode" class="panel strip-panel filmstrip">
       <div v-if="clips.length" class="strip-guide">
         <div>
           <strong>{{ t('workflow.timeline.selectAClipToTrimOrChange') }}</strong>
@@ -445,7 +489,7 @@ onUnmounted(() => {
     <ScriptSupervisor v-if="review && mode === 'supervisor'" :key="review.revision"
       :initial-clip="activeClipId" :initial-index="activeClipIndex" @focus="activeClipId = $event"
       @audition="auditionJoin" @close="mode = null" />
-    <CutReview v-else-if="review && mode" :key="review.revision + mode + activeClipId" :play-join="playJoin"
+    <CutReview v-else-if="review && mode" :initial-take="alternate" :key="review.revision + mode + activeClipId" :play-join="playJoin"
       :edit="review" :seek-at="seekAt" :clip-id="mode === 'cut' ? activeClipId : null" @close="closeReview"
       @refresh="mode = null; load()" @audition="openReview" @replaced="replaced" />
 
@@ -474,9 +518,9 @@ onUnmounted(() => {
             <button class="sm" :title="t('workflow.timeline.setTheCurrentPlayheadAsOut')" @click="markTrim('out')">{{ t('workflow.timeline.setOut') }} ⇥</button>
           </div>
           <div class="row trim-io">
-            <label class="muted">in</label>
+            <label class="muted">{{t('desk.timing')}}</label>
             <input type="number" step="0.1" min="0" :value="activeClip.trimIn" class="trim-input" placeholder="0" @change="updateClip(activeClip.id, { trimIn: Number(($event.target as HTMLInputElement).value) })" />
-            <label class="muted">out</label>
+            <label class="muted">{{t('desk.end')}}</label>
             <input type="number" step="0.1" min="0" :value="activeClip.trimOut ?? undefined" class="trim-input" :placeholder="t('workflow.timeline.end')" @change="updateClip(activeClip.id, { trimOut: Number(($event.target as HTMLInputElement).value) || null })" />
           </div>
           <div v-if="activeClipIndex > 0" class="row">
@@ -499,7 +543,7 @@ onUnmounted(() => {
               :value="transitionForClip(activeClip)?.duration ?? activeClip.transitionDuration"
               @change="updateClip(activeClip.id, { transitionDuration: Number(($event.target as HTMLInputElement).value) })"
             /> {{ t('workflow.timeline.sec') }}
-            <span class="muted">· 实际最大 {{ maxTransitionDuration(activeClip).toFixed(1) }}s</span>
+            <span class="muted">· {{ t('desk.max',{n:maxTransitionDuration(activeClip).toFixed(1)}) }}</span>
           </label>
           <div class="look-controls">
             <div class="look-head">
@@ -565,14 +609,14 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <details class="fold" :open="audioOpen" @toggle="audioOpen=($event.target as HTMLDetailsElement).open">
+    <details v-if="!mode" class="fold" :open="audioOpen" @toggle="audioOpen=($event.target as HTMLDetailsElement).open">
       <summary data-testid="audio-toggle">{{ t('mv.audio') }}{{ review?.masterAudioLineId?' · '+t('mv.master'):'' }}</summary>
       <AudioLinePanel v-if="audioOpen" :shot-id="activeClip?.shotId ?? null" />
     </details>
 
     </div>
 
-      <aside v-if="mode !== 'supervisor'" class="timeline-rail">
+      <aside v-if="!mode" class="timeline-rail">
     <div class="panel">
       <div class="panel-title">{{ t('workflow.timeline.addClipSelectedTakesOnly') }}</div>
       <div class="panel-body col">
@@ -593,7 +637,7 @@ onUnmounted(() => {
       </aside>
     </div>
 
-    <div v-if="playUrl" class="panel export-panel">
+    <div v-if="!mode && playUrl" class="panel export-panel">
       <div class="panel-title">{{ t('workflow.timeline.exportPreview') }} <span v-if="exports[0]" class="muted mono">{{ exports[0].relPath }}</span></div>
       <div class="panel-body">
         <VideoPlayer :src="playUrl" :label="playUrl" :max-height="480" />
@@ -603,6 +647,21 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.desk-wrap{height:100%;min-width:0}
+.page.timeline-page.screening{max-width:none;padding:0}
+.screening :deep(.cut-review),.screening :deep(.supervisor){min-height:100dvh;border:0;border-radius:0}
+.screening :deep(.cut-review .panel-title){padding:14px 20px;font-size:16px}
+.screening :deep(.cut-review .workspace){padding:0;gap:0}
+.screening :deep(.choices){padding:20px;border-left:1px solid var(--line);gap:16px}
+.screening :deep(.choices p){font-size:14px}
+.screening :deep(.cut-review video){max-height:calc(100dvh - 195px)}
+.screening :deep(.cut-review .monitor){padding-bottom:14px}
+.screening :deep(.monitor .controls),.screening :deep(.monitor>small){padding-inline:18px}
+.screening :deep(.monitor .screen){border-radius:0}
+.screening :deep(.cut-review .versions img){width:36%;height:auto;aspect-ratio:16/9}
+.floating-undo{display:flex;align-items:center;gap:10px;position:fixed;bottom:20px;right:20px;max-width:calc(100vw - 98px);z-index:5;border-radius:12px;box-shadow:var(--shadow-modal);background:var(--bg-4);border:1px solid var(--line-2);padding:12px}
+.floating-undo button{flex:none;color:var(--accent-text)}
+.trim-panel,.fold,.timeline-rail,.export-panel{scroll-margin-top:16px}
 .fold { min-width:0; margin:12px 0; }
 .fold summary { cursor:pointer; padding:12px 16px; border:1px solid var(--line); border-radius:10px; background:var(--bg-2); font-weight:600; }
 .fold[open] summary { margin-bottom:12px; }

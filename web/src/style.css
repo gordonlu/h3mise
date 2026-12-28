@@ -1,5 +1,5 @@
 /* H3Mise design system — precision studio workstation.
-   Warm paper light theme (default) + charcoal dark studio theme.
+   Paper light theme + graphite dark studio theme (default).
    Primary #FF6C37 is reserved for a single focal action per screen. */
 
 :root {
@@ -109,23 +109,21 @@
   --accent-line: rgba(255, 108, 55, 0.38);
   --accent-disabled: #232833;
 
-  /* Deep charcoal director studio */
-  --bg: #0E1014;
-  --bg-2: #15181F;
-  --bg-3: #1B1F28;
-  --bg-4: #222733;
-  --bg-subtle: #12151B;
-  --bg-muted: #1E232D;
-  --inset: #0B0D11;
-
-  --line: #252B36;
-  --line-2: #343C4A;
-  --line-3: #475163;
-
-  --text: #ECEAE5;
-  --text-2: #A2A8B4;
-  --text-3: #6F7685;
-  --text-disabled: #4D5463;
+  /* Graphite studio surfaces keep the focus on footage. */
+  --bg: #101113;
+  --bg-2: #161719;
+  --bg-3: #1e2023;
+  --bg-4: #25272a;
+  --bg-subtle: #131416;
+  --bg-muted: #222427;
+  --inset: #0b0c0e;
+  --line: #313337;
+  --line-2: #424449;
+  --line-3: #60636a;
+  --text: #f3f3f4;
+  --text-2: #b9bbc0;
+  --text-3: #92959d;
+  --text-disabled: #70737b;
 
   --ok: #47B47B;
   --ok-soft: rgba(71, 180, 123, 0.14);
@@ -168,7 +166,7 @@
 html { background: var(--bg); }
 html, body, #app { height: 100%; min-width: 1024px; margin: 0; }
 @media (max-width: 1023px) {
-  :is(html, body, #app):has(.timeline-page, .mv-page) { min-width: 0; }
+  :is(html, body, #app):has(.timeline-page, .mv-page, .welcome-page, .projects-page, .hf-cold-start, .shot-room, .shot-board, .hf-studio) { min-width: 0; }
 }
 
 body {

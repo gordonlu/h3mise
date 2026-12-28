@@ -6,6 +6,12 @@ H3Mise includes a dependency-free local MCP bridge for Codex and other MCP clien
 
 The bridge excludes Take deletion, provider credentials, and project deletion. Take selection/rejection and local timeline export are exposed as reversible agent-assisted operations (the same REST calls the UI uses); deleting a rejected Take stays an explicit UI action. A single paid render or a paid batch can be submitted only after explicit user authorization and requires `confirmPaid: true` on that exact `submit_render` / `submit_render_batch` call; server-side Preflight and duplicate-job gates still apply.
 
+## Try the bundled film
+
+`install_demo({demoId:"last-film-reel"})` creates a separate editable copy and returns only its ID, title and UI path. The default protects an already open project. Only pass `force:true` for an authorized switch. `inspect_cut({atSeconds:12})` locates shot 3. Add `includePeaks:true` only to inspect up to 128 amplitude values from the master or trimmed source. The array can be empty if muted or unavailable. It excludes mix processing. Call `preview_cut` with the returned revision, clip ID and alternate take ID to audition without changing the selection.
+
+Use `get_canvas_graph({view:"summary",lane:"shots",limit:6})` for a page of nodes. The compact profile defaults to summary. For the entire graph use `view:"full"` without paging or a lane. `inspect_shot({shotId,view:"summary"})` includes adjacent shot IDs and the selected take. `inspect_mv({view:"sections"})` groups consecutive sections with inclusive zero-based `from` and `to` shot indices. Pass `nextOffset` as `offset` to continue. Pages contain up to 12 rows.
+
 ## Song to editable MV
 
 1. Use a fresh, single-episode project. Call `import_media_path` for the song. Pass its ID to `plan_mv({assetId,title,locale:"en"})`. Optional fields include concept, lyrics (timed TXT, SRT, VTT, LRC or plain lines), bpm, pace (slow/normal/fast), performance (0–100), pictures (image IDs), portrait and a full aligned vocal stem ID. Use `wait_background_job({jobId})` until terminal. Analyze and build are local. Check the returned job status.

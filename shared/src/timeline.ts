@@ -119,8 +119,9 @@ export interface TimelineReview extends TimelineDoc {
   shots: Array<{
     id: string;
     title: string;
+    purpose?: string;
     cctvLabel: string | null;
-    takes: Array<Pick<import('./render.js').Take, 'id' | 'duration' | 'posterPath' | 'status' | 'rating' | 'notes'>>;
+    takes: Array<Pick<import('./render.js').Take, 'id' | 'duration' | 'posterPath' | 'status' | 'rating' | 'notes'> & {lastFramePath?:string|null}>;
   }>;
 }
 

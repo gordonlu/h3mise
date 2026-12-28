@@ -22,6 +22,7 @@ test('MCP exposes agent inference and compact render tracking without paid calls
       if (req.url === '/api/session') {
         res.setHeader('Set-Cookie', 'h3mise_session=test'); res.end('{}'); return;
       }
+      if (req.url === '/api/projects/demo') { res.end('{"id":"demo-1","title":"Demo","config":{"internal":true}}'); return; }
       if (req.url === '/api/auto-produce/plan') {
         res.end(JSON.stringify({ projectId: 'proj-1', blockers: [], renderCount: 1 })); return;
       }
@@ -264,6 +265,12 @@ test('MCP exposes agent inference and compact render tracking without paid calls
     assert.equal(paths.at(-1),'POST /api/mv/separate');
     await call('plan_mv',{assetId:'song',title:'MV',projectId:'proj-1'});
     assert.deepEqual(bodies.at(-1),{method:'POST',url:'/api/mv/analyze',body:{projectId:'proj-1',config:{assetId:'song',title:'MV'}}});
+    await call('inspect_shot',{shotId:'shot-003',view:'summary'});
+    assert.equal(paths.at(-1),'GET /api/shots/shot-003?view=summary');
+    await call('get_canvas_graph',{view:'summary',lane:'shots',offset:1,limit:3});
+    assert.equal(paths.at(-1),'GET /api/canvas/graph?view=summary&lane=shots&limit=3&offset=1');
+    await call('inspect_mv',{view:'sections',offset:1,limit:2});
+    assert.equal(paths.at(-1),'GET /api/mv/plan?view=sections&limit=2&offset=1');
     await call('inspect_mv',{view:'lyrics',offset:4,limit:2});
     assert.equal(paths.at(-1),'GET /api/mv/plan?view=lyrics&limit=2&offset=4');
     await call('inspect_mv',{view:'review',code:'tail',offset:5});
@@ -281,6 +288,12 @@ test('MCP exposes agent inference and compact render tracking without paid calls
     await call('build_mv',{revision:'rev',mode:'local'});
     assert.equal(paths.at(-1),'POST /api/mv/local');
     assert.equal((await call('build_mv',{revision:'rev',mode:'paid'})).isError,true);
+    const demo = JSON.parse((await call('install_demo', {})).content[0].text);
+    assert.deepEqual(demo, {id:'demo-1', title:'Demo', path:'/timeline?reel=1'});
+    assert.deepEqual(bodies.at(-1), {method:'POST',url:'/api/projects/demo',body:{demoId:'last-film-reel',force:false}});
+    assert.equal((await call('install_demo',{demoId:'unknown'})).isError,true);
+    await call('inspect_cut',{clipId:'clip-1',includePeaks:true});
+    assert.equal(paths.at(-1),'GET /api/timeline/cut?clipId=clip-1&includePeaks=1');
     const cut = JSON.parse((await call('inspect_cut', { atSeconds: 12, limit: 3 })).content[0].text);
     assert.ok(paths.includes('GET /api/timeline/cut?atSeconds=12&limit=3'));
     const edit = { ...cut, takeId: 'take-2', trimIn: 0 };
@@ -422,6 +435,10 @@ test('MCP compact profile exposes 10 core tools plus h3mise_call dynamic dispatc
     assert.ok(names.includes('sync_project_spec'));
     assert.ok(names.includes('run_agent_pipeline'));
     assert.ok(names.includes('h3mise_call'));
+    for (const args of [{}, {view:'full'}]) {
+      await send('tools/call', { name:'h3mise_call', arguments:{tool:'get_canvas_graph',args} });
+      assert.equal(paths.at(-1), 'GET /api/canvas/graph' + (args.view ? '' : '?view=summary'));
+    }
     await send('tools/call', { name: 'h3mise_call', arguments: { tool: 'inspect_cut', args: { clipId: 'clip-1', offset: 5 } } });
     assert.ok(paths.includes('GET /api/timeline/cut?clipId=clip-1&offset=5'));
     await send('tools/call', { name: 'h3mise_call', arguments: { tool: 'list_continuity_joins', args: {} } });

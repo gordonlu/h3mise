@@ -27,7 +27,7 @@ export function reviewTimeline(p: ProjectContext, selectedOnly = false): Timelin
   // One narrow query instead of materializing every Take, its provenance and review.
   const grouped = new Map<string, TakeSummary[]>();
   const takes = p.db.all<TakeSummary & { shotId: string }>(
-    `SELECT t.id,t.shot_id AS shotId,t.duration,t.poster_path AS posterPath,t.status,t.rating,substr(t.notes,1,180) AS notes
+    `SELECT t.id,t.shot_id AS shotId,t.duration,t.poster_path AS posterPath,t.last_frame_path AS lastFramePath,t.status,t.rating,substr(t.notes,1,180) AS notes
       FROM takes t JOIN shots s ON s.id=t.shot_id WHERE s.story_id=?
       ${selectedOnly ? "AND t.status='selected'" : ''} ORDER BY t.created_at,t.id`, [activeEpisodeId(p)]);
   for (const { shotId, ...take } of takes) {
@@ -36,7 +36,7 @@ export function reviewTimeline(p: ProjectContext, selectedOnly = false): Timelin
     grouped.set(shotId, rows);
   }
   return { ...tl, revision, shots: shots.map(s => ({
-    id: s.id, title: s.title, cctvLabel: s.production.cctv.enabled ? s.production.cctv.cameraLabel : null,
+    id: s.id, title: s.title, purpose: selectedOnly ? undefined : s.purpose.slice(0, 240), cctvLabel: s.production.cctv.enabled ? s.production.cctv.cameraLabel : null,
     takes: grouped.get(s.id) ?? [],
   })) };
 }

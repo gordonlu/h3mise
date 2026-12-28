@@ -416,6 +416,22 @@ export class Ffmpeg {
       '-ar','44100','-ac','1','-c:a','pcm_s16le',output], 'vocal');
   }
 
+  /** Small, fixed-size display envelope. No audio bytes cross the API. */
+  async clipPeaks(input: string, at: number, duration: number): Promise<number[]> {
+    if (!Number.isFinite(at) || at < 0 || !Number.isFinite(duration) || duration <= 0 || duration > 1200) return [];
+    const pcm = await runBuffer('ffmpeg', [
+      '-nostdin', '-v', 'error', '-threads', '1', '-ss', String(at), '-i', input,
+      '-map', '0:a:0', '-vn', '-t', String(duration), '-ac', '1', '-ar', '4000', '-f', 's16le', 'pipe:1',
+    ], input, 15000);
+    const peaks = new Array<number>(128).fill(0);
+    const samples = Math.max(1, Math.round(duration * 4000));
+    for (let i=0; i<samples && 2*i+1<pcm.length; i++) {
+      const j = Math.floor(128*i/samples);
+      peaks[j] = Math.max(peaks[j]!, Math.abs(pcm.readInt16LE(2*i)));
+    }
+    return peaks.map(v => Math.round(255*Math.sqrt(v/32768)));
+  }
+
   /** Render a compact waveform PNG for an audio line. */
   async waveformImage(input: string, outPath: string, width = 1200, height = 160): Promise<void> {
     await mkdir(dirname(outPath), { recursive: true });

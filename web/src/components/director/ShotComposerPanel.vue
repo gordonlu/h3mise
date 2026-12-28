@@ -750,7 +750,7 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.composer { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.composer { container-type:inline-size;display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .lead { margin: 0; }
 .stage-wrap { position: relative; max-width: 720px; background: #111; border-radius: 8px; overflow: hidden; }
 .stage { width: 100%; }
@@ -779,7 +779,7 @@ onUnmounted(() => {
 .advanced summary { cursor: pointer; font-size: 12px; font-weight: 700; }
 .advanced p { margin: 6px 0; }
 .advanced .check { margin-top: 8px; }
-@media (max-width: 800px) {
+@container (max-width: 650px) {
   .split, .fields { grid-template-columns: 1fr; }
 }
 </style>

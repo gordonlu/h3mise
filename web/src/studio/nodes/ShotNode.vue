@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import type { NodeProps } from '@vue-flow/core';
-import { H3_MODE_LABEL, SHOT_USER_STATUS_LABEL, type CanvasNode, type ShotNodeData } from '@h3mise/shared';
+import { t } from '../../stores/locale';
+import { type CanvasNode, type ShotNodeData } from '@h3mise/shared';
 import { fileThumbUrl, takeVideoUrl } from '../../api/client';
 import { useStudioStore } from '../../stores/studio';
 import { useShotActions } from '../../composables/useShotActions';
@@ -20,7 +21,7 @@ const cover = computed(() => (data.value.coverPath ? fileThumbUrl(data.value.cov
 const previewVideo = computed(() => (data.value.previewTakeId ? takeVideoUrl(data.value.previewTakeId) : null));
 const missing = computed(() => data.value.missingRequired);
 const live = computed(() => studio.liveJobs[node.value.domainId] ?? null);
-const status = computed(() => (live.value ? live.value.status : SHOT_USER_STATUS_LABEL[data.value.userStatus]));
+const status = computed(() => (live.value ? live.value.status : t('shot.status.user.'+data.value.userStatus)));
 const statusClass = computed(() => (live.value ? 's-rendering' : `s-${data.value.userStatus}`));
 const action = computed(() => mainAction(node.value.domainId, data.value));
 const planOrder = computed(() => runPlan.orderByNode[node.value.id]);
@@ -49,16 +50,16 @@ async function runAction(): Promise<void> {
     <HoverPreview :thumb="cover" :video="previewVideo" :enabled="lod !== 'overview'" media-class="hf-thumb" :alt="node.title" />
     <div class="hf-chips">
       <span v-if="planOrder" class="hf-chip hf-chip-plan">#{{ planOrder }}</span>
-      <span v-if="data.h3Mode" class="hf-chip">{{ H3_MODE_LABEL[data.h3Mode] }}</span>
+      <span v-if="data.h3Mode" class="hf-chip">{{ data.h3Mode.toUpperCase() }}</span>
       <span class="hf-chip">{{ data.durationSeconds }}s</span>
       <span class="hf-chip">{{ data.aspectRatio }}</span>
       <span v-if="data.dependsOnShotId" class="hf-chip">⛓ {{ data.dependsOnShotId }}</span>
     </div>
-    <div class="hf-chips">
+    <div v-if="data.castChips.length || missing.length" class="hf-chips">
       <span v-for="chip in data.castChips" :key="chip.entityId" class="hf-chip">{{ chip.name }}</span>
       <span v-for="item in missing" :key="item" class="hf-chip missing">{{ item }}</span>
     </div>
-    <template #foot>
+    <template v-if="!action.disabled || !data.selectedTakeId" #foot>
       <button
         class="hf-action nodrag nopan"
         :class="{ paid: action.paid }"

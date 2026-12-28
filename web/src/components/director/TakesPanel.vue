@@ -22,6 +22,7 @@ interface StateLite {
 }
 
 const props = defineProps<{
+  visible?: boolean;
   takes: Take[];
   reviseTakeId?: string;
   prompts: PromptVersion[];
@@ -394,7 +395,7 @@ function isTyping(e: KeyboardEvent): boolean {
 }
 
 function onKey(e: KeyboardEvent) {
-  if (isTyping(e) || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (props.visible === false || isTyping(e) || e.metaKey || e.ctrlKey || e.altKey) return;
   const t = activeTake.value;
   if (!t) return;
   const k = e.key.toLowerCase();
@@ -702,7 +703,7 @@ onUnmounted(() => {
           <img v-if="t.posterPath" :src="fileUrl(t.posterPath)" :alt="t.id" />
           <span v-else class="muted mono">no poster</span>
           <span class="badge status-badge" :class="{ ok: t.status === 'selected', bad: t.status === 'rejected' }">
-            {{ t.status === 'selected' ? 'SELECTED' : t.status === 'rejected' ? 'REJECTED' : 'CANDIDATE' }}
+            {{ tr(t.status === 'selected' ? 'studio.take.selected' : t.status === 'rejected' ? 'cut.rejected' : 'cut.candidate') }}
           </span>
           <span class="dur-chip mono">{{ t.duration.toFixed(1) }}s</span>
           <span class="play-hint">▶</span>
@@ -723,7 +724,7 @@ onUnmounted(() => {
             <div class="row wrap grow">
               <template v-if="t.status === 'candidate'">
                 <button class="sm primary" :disabled="busyId === t.id" :title="tr('shot.takes.selectTitle')" @click="selectAndOpenCommit(t.id)">{{ tr('shot.takes.selectThis') }}</button>
-                <button class="sm danger ghost" :title="tr('shot.takes.rejectTitle')" @click="run(t.id, () => onReject(t.id))">Reject</button>
+                <button class="sm danger ghost" :title="tr('shot.takes.rejectTitle')" @click="run(t.id, () => onReject(t.id))">{{ tr('shot.takes.reject') }}</button>
               </template>
               <template v-else-if="t.status === 'selected'">
                 <button class="sm primary" @click="openCommit(t.id)">{{ committedTakeId === t.id ? tr('shot.takes.viewUpdateContinuity') : tr('shot.takes.nextFillContinuity') }}</button>

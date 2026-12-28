@@ -13,21 +13,15 @@
   <strong>中文</strong> · <a href="README.en.md">English</a> · <a href="README.ja.md">日本語</a>
 </p>
 
-# H3Mise — 本地 AI 视频项目管理工作台
+# H3Mise — 用镜头搭一部片
 
-> **mise** 来自电影术语 *mise-en-scène*（场面调度）。
->
-> **生成工具负责生成画面，H3Mise 负责让这些画面属于同一部作品。**
+在时间线上试换一个镜头，连看前后剪接，满意后再替换。AI 场记帮你检查连续性，也可以从一首歌开始设计整支 MV。项目、素材与版本记录都保存在本机。
 
-H3Mise 是一个 **local-first、Shot-first、AI-optional** 的 AI 视频项目管理与 Agent 协作工作台。它不和生成模型比画质，也不试图替代专业剪辑软件；它在本机统一保存作品的故事、音频线、资产、Shot、多个 Take、选片记录、连续性、持久化渲染任务与时间线——让你随时更换模型或 Provider、或让 AI Agent 与人类交替接手同一个长视频项目。
+[从源码启动](START_HERE.md) · [桌面预览包构建](docs/desktop-preview.md) · [接入 Agent](docs/agent-mcp.zh.md)
 
-```text
-故事 / 音频线 → 叙事骨架 / StoryBeat →（可选 Storyboard）→ Shot 设计 → 渲染任务 → Take 历史
-                                                                        ↓
-                                                              Selected → 连续性 → 时间线导出
-```
+![H3Mise 的真实剪辑界面，切换《最后一卷胶片》第 3 镜的两个版本](docs/screenshots/reel-editor.png)
 
-![Good Boy 导演台](docs/screenshots/director-desk.png)
+**一分钟试剪**　启动后在欢迎页点击「体验剪辑」。H3Mise 会复制一份《最后一卷胶片》，定位到第 3 镜。点 Take 10 → A/B 对比 → 准备预览 B，连看前后镜。确认换镜后可撤销。内置短片有 8 个镜头、14 个版本，试剪无需 Key。
 
 ## 实战作品
 

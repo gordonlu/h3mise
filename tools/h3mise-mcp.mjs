@@ -168,6 +168,12 @@ const tools = [
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
   {
+    name: 'install_demo',
+    description: 'Copy a bundled demo into a fresh editable project and open it. last-film-reel includes 8 edited clips. Use inspect_cut atSeconds=12 to try an alternate. Local only. Switch requires force.',
+    inputSchema: objectSchema({ demoId: { enum: ['last-film-reel', 'good-boy'] }, force: { type: 'boolean' } }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
     name: 'open_project',
     description: 'Open one existing H3Mise project. Refuses to switch away from another open project unless force is true.',
     inputSchema: objectSchema({
@@ -286,8 +292,8 @@ const tools = [
   },
   {
     name: 'get_canvas_graph',
-    description: 'Read the Studio canvas projection for the active episode (nodes, edges, revision). Read-only; does not change layout, execute, or render.',
-    inputSchema: objectSchema(),
+    description: 'Studio graph. view=summary (default in compact profile) returns six nodes per page, optional lane filter, no edges. Use view=full without paging for all nodes and edges.',
+    inputSchema: objectSchema({view:{enum:['summary','full']},lane:{type:'string'},limit:{type:'integer',minimum:1,maximum:12},offset:{type:'integer',minimum:0}}),
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
   {
@@ -347,8 +353,8 @@ const tools = [
   },
   {
     name: 'inspect_shot',
-    description: 'Read one Shot and its plans, prompts, bindings, Takes, jobs, Preflight history, and Shot Composer document.',
-    inputSchema: objectSchema({ shotId: stringProp('Exact Shot ID returned by list_shots.') }, ['shotId']),
+    description: 'Prefer view=summary for neighbors, status and selected Take. full returns all plans, prompts, bindings, Takes, jobs, preflights and composer.',
+    inputSchema: objectSchema({shotId:{type:'string'},view:{enum:['summary','full']}},['shotId']),
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
   {
@@ -834,8 +840,8 @@ const tools = [
   },
   {
     name:'inspect_mv',
-    description:'MV draft, zero-based indices, five rows by default. review: timing & cast findings, pass narrativeId/performanceId for workflow slot checks. timing: proposed cut starts. checks: actual preflight grouped issue details, use code/level filters. view=script for cast and arc. Use write_mv and direct_mv through prepare_ai_action and apply_ai_result (persist=true). Continue from nextDirection until -1. No media or waveform.',
-    inputSchema:objectSchema({view:{enum:['cuts','lyrics','pictures','script','review','timing','checks']},narrativeId:{type:'string'},performanceId:{type:'string'},code:{type:'string'},level:{enum:['warning','error','info']},offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:12},details:{type:'boolean'}}),
+    description:'MV draft, zero-based indices, five rows by default. sections: consecutive runs with inclusive from/to indices. review: timing & cast findings, pass narrativeId/performanceId for workflow slot checks. timing: proposed cut starts. checks: actual preflight grouped issue details, use code/level filters. view=script for cast and arc. Use write_mv and direct_mv through prepare_ai_action and apply_ai_result (persist=true). Continue from nextDirection until -1. No media or waveform.',
+    inputSchema:objectSchema({view:{enum:['cuts','lyrics','pictures','script','sections','review','timing','checks']},narrativeId:{type:'string'},performanceId:{type:'string'},code:{type:'string'},level:{enum:['warning','error','info']},offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:12},details:{type:'boolean'}}),
     annotations:{readOnlyHint:true,openWorldHint:false},
   },
   {
@@ -886,11 +892,11 @@ const tools = [
   },
   {
     name: 'inspect_cut',
-    description: 'Find one cut by clipId or atSeconds (default first). Paged alternatives, maxIn=null if short. includePrompt for create_revision_prompt only.',
+    description: 'Find one cut by clipId or atSeconds (default first). Paged alternatives, maxIn=null if short. includePrompt for create_revision_prompt only. includePeaks adds up to 128 source audio levels, not a final mix.',
     inputSchema: objectSchema({
       clipId: { type: 'string' }, atSeconds: { type: 'number', minimum: 0 },
       offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 12, default: 5 },
-      includePrompt: { type: 'boolean' },
+      includePrompt: { type: 'boolean' }, includePeaks: { type: 'boolean' },
     }),
     annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
@@ -1317,6 +1323,12 @@ async function callTool(name, args = {}) {
       ...(args.visualStyle === undefined ? {} : { visualStyle: args.visualStyle }),
       force: args.force === true,
     });
+    case 'install_demo': {
+      const demoId = args.demoId ?? 'last-film-reel';
+      if (!['last-film-reel', 'good-boy'].includes(demoId)) throw new Error('Unknown demo');
+      const {id, title} = await api('POST', '/api/projects/demo', {demoId, force: args.force === true});
+      return {id, title, path: demoId === 'last-film-reel' ? '/timeline?reel=1' : '/studio'};
+    }
     case 'open_project': return api('POST', `/api/projects/${encodeURIComponent(requireString(args, 'projectId'))}/open`, { force: args.force === true });
     case 'get_production_overview': return api('GET', '/api/production');
     case 'get_story': return api('GET', '/api/story');
@@ -1333,14 +1345,22 @@ async function callTool(name, args = {}) {
     case 'list_media': return api('GET', `/api/assets/media${args.kind ? `?kind=${encodeURIComponent(args.kind)}` : ''}`);
     case 'import_media_path': return api('POST', '/api/assets/media/import-path', { path: requireString(args, 'path'), ...(args.label ? { label: args.label } : {}) });
     case 'list_shots': return api('GET', '/api/shots');
-    case 'get_canvas_graph': return api('GET', '/api/canvas/graph');
+    case 'get_canvas_graph': {
+      const q=new URLSearchParams();
+      const compact=(process.env.H3MISE_MCP_PROFILE??'').toLowerCase()==='compact';
+      if((compact && !args.view)||args.view==='summary'||args.lane!==undefined||args.limit!==undefined||args.offset!==undefined){
+        q.set('view','summary');
+        for(const k of ['lane','limit','offset'])if(args[k]!==undefined)q.set(k,String(args[k]));
+      }
+      return api('GET','/api/canvas/graph'+(q.size?'?'+q:''));
+    }
     case 'update_shot': {
       const { shotId, ...patch } = args;
       return api('PATCH', `/api/shots/${encodeURIComponent(requireString(args, 'shotId'))}`, patch);
     }
     case 'list_reference_bindings': return api('GET', `/api/assets/bindings${args.shotId ? `?shotId=${encodeURIComponent(args.shotId)}` : ''}`);
     case 'create_reference_binding': return api('POST', '/api/assets/bindings', args);
-    case 'inspect_shot': return api('GET', `/api/shots/${encodeURIComponent(requireString(args, 'shotId'))}`);
+    case 'inspect_shot': return api('GET', `/api/shots/${encodeURIComponent(requireString(args, 'shotId'))}`+(args.view==='summary'?'?view=summary':''));
     case 'get_shot_composer': return api('GET', `/api/shots/${encodeURIComponent(requireString(args, 'shotId'))}/composer`);
     case 'save_shot_composer': {
       if (!args.composer || typeof args.composer !== 'object' || Array.isArray(args.composer)) throw new Error('composer is required');
@@ -1679,6 +1699,7 @@ async function callTool(name, args = {}) {
         if (args[k] !== undefined) query.set(k, String(args[k]));
       }
       if (args.includePrompt === true) query.set('includePrompt', '1');
+      if (args.includePeaks === true) query.set('includePeaks', '1');
       return api('GET', '/api/timeline/cut' + (query.size ? '?' + query : ''));
     }
     case 'preview_cut':

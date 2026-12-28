@@ -13,21 +13,15 @@
   <a href="README.md">中文</a> · <a href="README.en.md">English</a> · <strong>日本語</strong>
 </p>
 
-# H3Mise — ローカル優先 AI 映像プロジェクトワークスペース
+# H3Mise — ショットから組み立てる AI 映像編集
 
-> **mise** は映画用語 *mise-en-scène*（ミザンセーヌ / 場面設計）に由来します。
->
-> **生成ツールは映像を作り、H3Mise はその映像をひとつの「作品」に属させる。**
+前後のつながりを再生しながらテイクを比較。AI スクリプターで連続性を確認でき、曲から MV を設計することもできます。素材・プロジェクト・履歴は手元に保存されます。
 
-H3Mise は **local-first・Shot-first・AI-optional** の AI 映像プロジェクト管理・Agent 協業ワークスペースです。生成モデルと画質を競うことも、プロ用 NLE を置き換えることも目指しません。作品のストーリー、オーディオライン、アセット、Shot、不変の Take 履歴、選片結果、連続性、永続化レンダーキュー、タイムラインをローカルに統合管理し、モデルや Provider の切り替えや人間と AI エージェントの引き継ぎをシームレスにします。
+[ソースから起動](START_HERE.md) · [デスクトップ版のビルド](docs/desktop-preview.md) · [エージェント接続](docs/agent-mcp.ja.md)
 
-```text
-ストーリー / オーディオライン → 物語骨格 / StoryBeat →（任意）Storyboard → Shot 設計 → レンダリングタスク → Take 履歴
-                                                                                              ↓
-                                                                                Selected → 連続性 → タイムライン書き出し
-```
+![実際の編集画面で第 3 ショットのテイクを比較](docs/screenshots/reel-editor.png)
 
-![Good Boy 監督デスク](docs/screenshots/director-desk.png)
+**1 分で試す**　ようこそ画面で「編集を試す」を選ぶと、短編『最後のフィルム』の編集用コピーが第 3 ショットで開きます。Take 10 を選び、「A/B 比較」で B のプレビューを準備して、前後を続けて再生します。差し替え後も元に戻せます。全 8 ショット、14 テイク。API キーは不要です。
 
 ## 制作事例（Showcase）
 

@@ -83,6 +83,15 @@ export function listShots(p: ProjectContext): Shot[] {
   return p.db.all<ShotRow>('SELECT * FROM shots WHERE story_id = ? ORDER BY ord', [activeEpisodeId(p)]).map(shotFromRow);
 }
 
+/** The inspector only needs two links, even on a 500-shot episode. */
+export function shotNeighbors(p:ProjectContext, shot:Shot) {
+  const args=[shot.episodeId,shot.order];
+  return {
+    previous:p.db.get<{id:string}>('SELECT id FROM shots WHERE story_id=? AND ord<? ORDER BY ord DESC LIMIT 1',args)?.id??null,
+    next:p.db.get<{id:string}>('SELECT id FROM shots WHERE story_id=? AND ord>? ORDER BY ord LIMIT 1',args)?.id??null,
+  };
+}
+
 export function getShot(p: ProjectContext, id: string): Shot {
   const r = p.db.get<ShotRow>('SELECT * FROM shots WHERE id = ?', [id]);
   if (!r) throw new Error('shot not found');

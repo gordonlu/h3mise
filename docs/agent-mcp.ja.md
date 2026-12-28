@@ -4,6 +4,12 @@
 
 H3Mise は追加依存のないローカル MCP stdio ブリッジを提供します。Codex などの MCP Agent が、プロジェクト読み取り、一括同期（`sync_project_spec`）、DirectorPlan、Prompt コンパイル、Preflight、バッチレンダリング、可逆な Take 選択・タイムライン書き出しを行えます。有料レンダーにはユーザーの明示的な承認と、その呼び出しでの `confirmPaid: true`（およびバッチでは `expectedJobs`）が必要です。Mock には確認不要で利用できます。API Key の受け渡し、Take 削除、プロジェクト削除は開放されていません。`H3MISE_MCP_PROFILE=compact` を設定すると、主要 10 ツールと `h3mise_call` のみの省トークン構成になります。
 
+## 同梱作品を試す
+
+`install_demo({demoId:"last-film-reel"})` は編集用コピーを作成し、ID・タイトル・画面パスのみを返します。開いているプロジェクトを保護するため、切り替え許可を得た場合だけ `force:true` を指定します。`inspect_cut({atSeconds:12})` で第 3 ショットを確認できます。`includePeaks:true` を追加すると、マスターまたはトリム済み素材の振幅を最大 128 個返します。消音中や取得できない場合は空配列です。最終ミックス処理は含みません。revision、clipId、別の takeId を `preview_cut` に渡すと選択を変えずに試せます。
+
+`get_canvas_graph({view:"summary",lane:"shots",limit:6})` は指定レーンのノード概要を返します。compact モードの既定は概要です。全体はページ指定なしで `view:"full"` を使います。`inspect_shot({shotId,view:"summary"})` で前後のショット ID と選択状態を確認できます。`inspect_mv({view:"sections"})` の連続区間は 0 起点で `from` と `to` の両端を含みます。次ページの `offset` に `nextOffset` を渡します。各ページは最大 12 件です。
+
 ## 原曲から編集可能な MV を作成
 
 1. 空の単一エピソードで `import_media_path` により曲を読み込み、`plan_mv({assetId,title,locale:"ja"})` を実行します。concept、lyrics（区間付き TXT、SRT、VTT、LRC または行ごと）、bpm、pace、performance（0–100）、pictures、portrait、vocal（同期済みのフル尺ボーカル）は任意です。`wait_background_job({jobId})` で完了を確認します。

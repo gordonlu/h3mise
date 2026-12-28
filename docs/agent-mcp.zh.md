@@ -4,6 +4,12 @@
 
 H3Mise 提供无额外依赖的本地 MCP stdio 桥接，Codex 及其他 MCP Agent 可以读取项目、处理 DirectorPlan、编译 Prompt、运行 Preflight 和管理渲染任务。真实付费渲染必须获得用户授权，并在该次 `submit_render` / `submit_render_batch` 调用中显式设置 `confirmPaid: true`；Mock 不需要付费确认。桥接不接受或返回 API Key，也不开放 Take 删除、项目删除等破坏性操作；Take 选择/拒绝与本地时间线导出已作为可逆的 Agent 辅助操作开放（与 UI 走同一套 REST 逻辑）。
 
+## 体验内置短片
+
+`install_demo({demoId:"last-film-reel"})` 创建一份独立副本并打开，仅返回项目 ID、标题和界面路径。默认保护已打开的项目，只有获得切换授权后才传 `force:true`。调用 `inspect_cut({atSeconds:12})` 定位第 3 镜。按需传 `includePeaks:true` 读取母带或裁切后源素材的最多 128 个振幅值。静音或无法解码时可为空数组，不含最终混音处理。用返回的 revision、clipId 和备选 takeId 调用 `preview_cut` 即可试换，选片保持不变。
+
+浏览画布用 `get_canvas_graph({view:"summary",lane:"shots",limit:6})`，只返回该列的节点摘要。compact 模式默认摘要，显式传 `view:"full"` 且不带分页参数可读完整画布。`inspect_shot({shotId,view:"summary"})` 只取基本信息、前后镜头 ID 和选片状态。`inspect_mv({view:"sections"})` 返回连续段落，镜头索引从 0 开始，包含 `from` 和 `to` 两端。分页用 `nextOffset` 作为下一次的 `offset`，每页最多 12 条。
+
 ## 一首歌生成可编辑的 MV
 
 1. 在空白单集项目中用 `import_media_path` 导入歌曲，取 ID 调用 `plan_mv({assetId,title,locale:"zh"})`。可选 concept、lyrics（起止时间 TXT、SRT、VTT、LRC 或逐行文本）、bpm、pace（slow/normal/fast）、performance（0–100）、pictures（图片 ID 数组）、portrait、vocal（完整同步干声分轨）。用 `wait_background_job({jobId})` 等待结束并确认状态。

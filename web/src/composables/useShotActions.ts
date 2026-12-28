@@ -77,10 +77,10 @@ export function useShotActions() {
       };
     }
     if (data.latestPreflight.blocked) {
-      return { label: t('studio.action.blocked'), run: async () => { store.select(`shot:${shotId}`); } };
+      return { label: t('studio.action.blocked'), run: async () => { store.select(`shot:${shotId}`); ui.inspectorOpen = true; ui.requestSection('preflight'); } };
     }
     if (data.candidateCount > 0 && !data.selectedTakeId) {
-      return { label: t('studio.action.select'), run: async () => { store.select(`shot:${shotId}`); } };
+      return { label: t('studio.action.select'), run: async () => { store.select(`shot:${shotId}`); ui.inspectorOpen = true; ui.requestSection('takes'); } };
     }
     if (data.selectedTakeId) {
       return { label: t('studio.action.done'), disabled: true, run: async () => {} };

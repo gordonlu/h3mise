@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, markRaw } from 'vue';
 import { useRouter } from 'vue-router';
-import { SHOT_USER_STATUS_LABEL, type CanvasNode, type ShotNodeData } from '@h3mise/shared';
+import { type CanvasNode, type ShotNodeData } from '@h3mise/shared';
 import { useStudioStore } from '../../stores/studio';
 import { t } from '../../stores/locale';
 import EmptyInspector from './EmptyInspector.vue';
@@ -51,7 +51,7 @@ const body = computed(() => (many.value ? MultiInspector : node.value ? bodies[n
 
 const status = computed(() => {
   if (many.value || !node.value || node.value.kind !== 'shot') return '';
-  return SHOT_USER_STATUS_LABEL[(node.value.data as ShotNodeData).userStatus];
+  return t('shot.status.user.'+(node.value.data as ShotNodeData).userStatus);
 });
 
 const fullRoute = computed(() => {
@@ -94,7 +94,7 @@ function openFull(): void {
 </script>
 
 <template>
-  <aside class="hf-inspector" aria-label="Inspector">
+  <aside class="hf-inspector" :aria-label="t('studio.inspector.title')">
     <header class="hf-inspector-head">
       <span class="hf-icon" aria-hidden="true">{{ node ? ICONS[node.kind] ?? '◆' : '⌖' }}</span>
       <span class="hf-inspector-title">
@@ -105,7 +105,7 @@ function openFull(): void {
       <button class="hf-inspector-action" :title="t('studio.inspector.collapse')" @click="emit('collapse')">»</button>
     </header>
     <div class="hf-inspector-body" :class="{ 'hf-inspector-flush': !many && node?.kind === 'shot' }">
-      <component :is="body" :node="node" />
+      <component :is="body" :key="node?.id" :node="node" />
     </div>
   </aside>
 </template>

@@ -9,6 +9,7 @@ import { buildApp } from '../src/http/app.js';
 import type { AppServices } from '../src/http/routes.js';
 import { SessionManager } from '../src/http/security.js';
 import { addClip, getTimeline, updateClip, setTimelineMasterAudio, listTimelineExports } from '../src/modules/timeline.js';
+import { timelinePeaks } from '../src/modules/timeline-peaks.js';
 import { inspectCut, reviewTimeline, planCut, previewCut } from '../src/modules/cut-review.js';
 import { selectWithHistory, undoChangeSet, listChangeSets } from '../src/modules/change-history.js';
 import { getTake, selectTake, rejectTake } from '../src/modules/takes.js';
@@ -33,6 +34,26 @@ async function fixture() {
   const clip = addClip(p, { shotId, takeId: a.id, trimIn: 0.5 });
   return { p, store, a, b, clip, shotId };
 }
+
+test('timeline envelope is opt-in, trimmed, coalesced, silent on mute and isolated by source', async () => {
+  const {p,clip}=await fixture();
+  const f=new Ffmpeg();
+  let n=0;
+  f.clipPeaks=async (_file,start,duration)=>{
+    n++;
+    assert.equal(start,0.5);
+    return [duration];
+  };
+  assert.ok(!('peaks' in inspectCut(p,{})));
+  assert.deepEqual(await Promise.all([timelinePeaks(p,f,clip.id),timelinePeaks(p,f,clip.id)]),[[2.5],[2.5]]);
+  assert.equal(n,1);
+  updateClip(p,clip.id,{trimOut:1.5});
+  assert.deepEqual(await timelinePeaks(p,f,clip.id),[1]);
+  updateClip(p,clip.id,{audio:{...clip.audio,mute:true}});
+  assert.deepEqual(await timelinePeaks(p,f,clip.id),[]);
+  assert.equal(n,2);
+  await assert.rejects(timelinePeaks(p,f,'missing'));
+});
 
 test('repeated uses, EOF, slip, rejected status, undo, and a no-op reselect', async () => {
   const { p, a, b, clip, shotId } = await fixture();

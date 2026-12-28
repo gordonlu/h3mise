@@ -5,6 +5,8 @@
 import { workflowManualTranslations, workflowTranslations } from './workflow';
 import { shotTranslations } from './shot';
 import { studioTranslations } from './studio';
+import { roomTranslations } from './rooms';
+import { deskTranslations } from './desk';
 import { cutTranslations } from './cut';
 import { musicTranslations } from './music';
 import { supervisorTranslations } from './supervisor';
@@ -12,6 +14,8 @@ import { welcomeTranslations } from './welcome';
 import { productionTranslations } from './production';
 
 export const zh = {
+  room: roomTranslations.zh,
+  desk: deskTranslations.zh,
   cut: cutTranslations.zh,
   mv: musicTranslations.zh,
   supervisor: supervisorTranslations.zh,
@@ -278,8 +282,8 @@ export const zh = {
     },
     timeline: {
       title: '时间线',
-      clipsCount: '{n} clips · {s}s',
-      export: 'Export（ffmpeg）',
+      clipsCount: '{n} 个片段 · {s} 秒',
+      export: '导出（FFmpeg）',
       exporting: '导出中…',
     },
     settings: {
@@ -363,6 +367,8 @@ export const zh = {
 };
 
 export const en: typeof zh = {
+  room: roomTranslations.en,
+  desk: deskTranslations.en,
   cut: cutTranslations.en,
   mv: musicTranslations.en,
   supervisor: supervisorTranslations.en,
@@ -715,6 +721,8 @@ export const en: typeof zh = {
 
 export const ja: typeof zh = {
   ...zh,
+  room: roomTranslations.ja,
+  desk: deskTranslations.ja,
   cut: cutTranslations.ja,
   mv: musicTranslations.ja,
   supervisor: supervisorTranslations.ja,
@@ -948,7 +956,7 @@ export const ja: typeof zh = {
         fileName: 'ファイル名：{name}（名前変更には再インポートが必要）',
       },
     },
-    timeline: { title: 'タイムライン', clipsCount: '{n} clips · {s}s', export: '書き出し（ffmpeg）', exporting: '書き出し中…' },
+    timeline: { title: 'タイムライン', clipsCount: '{n} クリップ · {s} 秒', export: '書き出し（ffmpeg）', exporting: '書き出し中…' },
     settings: {
       title: '設定',
       currentProject: '現在のプロジェクト', projectHelp: '設定はプロジェクトごとに保存されます。上部バーまたはプロジェクトページから切り替えてください。', projectTitle: 'タイトル', projectNamePlaceholder: 'プロジェクト名',

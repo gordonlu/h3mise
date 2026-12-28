@@ -126,6 +126,19 @@ export function mvRestructure(cuts:MvCut[],duration:number,op:MvOperation) {
   return true;
 }
 
+/** Maximal runs of identical labels on the current edit, including repeated choruses. */
+export function mvSections(d:MvDraft) {
+  const runs:{section:MvSection;from:number;to:number;start:number;end:number}[]=[];
+  d.cuts.forEach((c,i)=>{
+    const previous=runs.at(-1);
+    if(previous && previous.section===c.section){
+      previous.to=i;
+      previous.end=mvEnd(d,i);
+    } else runs.push({section:c.section,from:i,to:i,start:c.start,end:mvEnd(d,i)});
+  });
+  return runs;
+}
+
 export function mvEnd(plan: MvDraft, index: number) {
   return plan.cuts[index + 1]?.start ?? plan.duration;
 }

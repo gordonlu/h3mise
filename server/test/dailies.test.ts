@@ -36,7 +36,8 @@ test('real external clips: bounded preview, partial failure, replay, review, tim
   const path=(name:string)=>join(dir,name);
   const original=createShot(p,{title:'scene02'});
   const final=createPrompt(p,{shotId:original.id,source:'manual',h3Mode:'t2va',text:'Keep this'});
-  await ff.syntheticVideo(path('scene02_v10.mp4'),1,'ten','320x180');
+  // Homebrew FFmpeg can omit drawtext. Keep versions distinct even without labels.
+  await ff.syntheticVideo(path('scene02_v10.mp4'),1.5,'ten','320x180');
   await ff.syntheticVideo(path('scene02_v2.mp4'),1,'two','320x180');
   await ff.syntheticVideo(path('scene10.mov'),2,'ten new','320x180');
   await copyFile(path('scene02_v2.mp4'),path('z_copy.mp4'));
@@ -86,8 +87,9 @@ test('real external clips: bounded preview, partial failure, replay, review, tim
   updateClip(p,clip.id,{trimIn:0.1});
   assert.equal((await undoChangeSet(p,change.id)).skippedCount,1);
   assert.equal(getTimeline(p).clips[0]!.trimIn,0.1);
-  await ff.syntheticVideo(path('extra.mp4'),1,'extra','320x180');
-  await localBatch(p,ff,{...scope,apply:true,items:[{path:path('extra.mp4'),shotId:original.id}]},actor,()=>true);
+  await ff.syntheticVideo(path('extra.mp4'),2.5,'extra','320x180');
+  const extra=await localBatch(p,ff,{...scope,apply:true,items:[{path:path('extra.mp4'),shotId:original.id}]},actor,()=>true);
+  assert.equal(extra.items[0]!.status,'imported');
   assert.equal(listPrompts(p,original.id).filter(x=>x.stage==='final').at(-1)?.id,final.id);
   assert.equal(getShot(p,shotId).status,'SELECTED');
   const ep=createEpisode(p,{title:'Other'});activateEpisode(p,ep.episodes.at(-1)!.id);

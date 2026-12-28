@@ -1,6 +1,6 @@
 # H3Mise · 用 AI 做短剧和音乐 MV
 
-**中文** · [English](README.en.md) · [日本語](README.ja.md)　｜　[下载安装](#start) · [做短剧](#story) · [做 MV](#mv) · [看 MV 成片](https://www.bilibili.com/video/BV1Wv4M6vEuc)
+**中文** · [English](README.en.md) · [日本語](README.ja.md)　｜　[下载安装](#start) · [做短剧](#story) · [做 MV](#mv) · [看 MV 成片](https://www.bilibili.com/video/BV1Wv4M6vEuc) · [H3Skills 提示词与案例](https://h3skills.com/)
 
 **写几句故事，或者选一首歌。** H3Mise 帮你把想法变成剧本和分镜，调用视频生成服务，再把各段画面剪成一部片。每个镜头你都能单独改。
 
@@ -37,6 +37,8 @@
 1. 点 **做一部短剧**，填片名，把上面这段话或你自己的点子放进 **描述**，点 **创建项目**。
 2. 如果已连接 AI，故事页会给你一版初稿。改到满意后点 **应用提案 → AI 拆解**，看看故事被分成了哪些镜头。也可以自己写剧本。
 3. 到工作台查看镜头，给反复出现的角色配上参考图。点 **一键制作** 查看还缺什么，核对生成服务、任务数和费用，再确认制作。完成后就能看第一版。
+
+不知道怎么描述镜头？到 [H3Skills](https://h3skills.com/) 看 MiniMax H3 的真实成片，挑一个喜欢的效果，再看它用了什么素材和提示词。
 
 <a id="mv"></a>
 

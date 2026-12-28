@@ -1,6 +1,6 @@
 # H3Mise · Make short films and music videos with AI
 
-[中文](README.md) · **English** · [日本語](README.ja.md)　|　[Get started](#start) · [Short film](#story) · [Music video](#mv) · [Watch a finished MV](https://www.bilibili.com/video/BV1Wv4M6vEuc)
+[中文](README.md) · **English** · [日本語](README.ja.md)　|　[Get started](#start) · [Short film](#story) · [Music video](#mv) · [Watch a finished MV](https://www.bilibili.com/video/BV1Wv4M6vEuc) · [H3Skills examples](https://h3skills.com/)
 
 **Start with a story idea or a song.** H3Mise helps you write the script, plan the shots and put the video together. Connect a video service to generate the footage. You can change any shot later.
 
@@ -37,6 +37,8 @@ Your browser will open automatically. Keep the terminal open until you’re done
 1. Choose **Start a short film**. Give it a title, paste the idea above or write your own under **Description**, then click **Create Project**.
 2. If you’ve connected AI, you’ll see a draft on the Story page. Edit it, click **Apply proposal**, then **AI Split** to see a shot list. You can also write the script yourself.
 3. In Studio, review the shots and add reference images for recurring characters. Click **One-click** to see what’s missing. Check the video service, job count and cost before confirming. When production finishes, watch the first cut.
+
+Need help describing a shot? Browse [H3Skills](https://h3skills.com/) for MiniMax H3 videos, then check the inputs and prompts behind an effect you like.
 
 <a id="mv"></a>
 
